@@ -38,6 +38,7 @@ import {
   openRenewCycleModal
 } from './modals_v5.js';
 import {
+  renderSidebar,
   renderItemsPage,
   renderFootprintPage,
   renderDetailPage,
@@ -84,11 +85,27 @@ let clockIntervalId = null;
 let autoSyncTimer = null;
 
 function applyTheme(theme) {
+  try {
+    localStorage.setItem('item_cost_theme_v1', theme || 'auto');
+  } catch {}
   if (theme === 'light' || theme === 'dark') {
     document.documentElement.setAttribute('data-theme', theme);
   } else {
     document.documentElement.removeAttribute('data-theme');
   }
+  const sysDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+  const isDark = theme === 'dark' || (theme === 'auto' && sysDark);
+  const bg = isDark ? '#000000' : '#F2F2F7';
+  document.documentElement.style.colorScheme = isDark ? 'dark' : 'light';
+  document.documentElement.style.backgroundColor = bg;
+  const metaTheme = document.getElementById('meta-theme-color');
+  if (metaTheme) metaTheme.setAttribute('content', bg);
+}
+
+if (window.matchMedia) {
+  window.matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', () => {
+    if (state.theme === 'auto') applyTheme('auto');
+  });
 }
 
 function showToast(message, actionBtn = null) {
@@ -237,22 +254,21 @@ async function reloadData(triggerSync = false) {
 }
 
 function render() {
-  let html = '';
+  let mainHtml = '';
   if (state.selectedItemId) {
-    html = renderDetailPage(state);
+    mainHtml = renderDetailPage(state);
   } else if (state.tab === 'footprint') {
-    html = renderFootprintPage(state);
+    mainHtml = renderFootprintPage(state);
   } else if (state.tab === 'stats') {
-    html = renderStatsPage(state);
+    mainHtml = renderStatsPage(state);
   } else if (state.tab === 'settings') {
-    html = renderSettingsPage(state);
+    mainHtml = renderSettingsPage(state);
   } else {
-    html = renderItemsPage(state);
+    mainHtml = renderItemsPage(state);
   }
-  if (!state.selectedItemId) {
-    html += renderTabBar(state.tab);
-  }
-  appEl.innerHTML = html;
+  const sidebarHtml = renderSidebar(state);
+  const tabHtml = !state.selectedItemId ? renderTabBar(state.tab) : '';
+  appEl.innerHTML = `<div class="app-layout">${sidebarHtml}<div class="app-main">${mainHtml}</div></div>${tabHtml}`;
   bindDynamicInputs();
 }
 

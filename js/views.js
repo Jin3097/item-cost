@@ -18,7 +18,55 @@ import { getSyncConfig } from './sync.js';
 import { getAIConfig, AI_PRESETS } from './ai_parser.js';
 import { esc } from './modals.js';
 
-export const APP_VERSION = 'v5.0';
+export const APP_VERSION = 'v5.1';
+
+/**
+ * 平板 / 桌面端 iPadOS 风格固定侧边栏（< 768px 自动隐藏）
+ */
+export function renderSidebar(state) {
+  const activeTab = state.selectedItemId ? 'items' : state.tab;
+  const syncCfg = getSyncConfig();
+  return `
+    <aside class="sidebar" aria-label="侧边导航">
+      <div class="sidebar-brand">
+        <div class="sidebar-logo">📦</div>
+        <div>
+          <div class="sidebar-title">物尽其用</div>
+          <div class="sidebar-sub">物品成本记 · ${APP_VERSION}</div>
+        </div>
+      </div>
+
+      <nav class="sidebar-nav">
+        <button type="button" class="sidebar-item ${activeTab === 'items' ? 'active' : ''}" data-action="switch-tab" data-tab="items">
+          ${icon('box', 19)} <span>我的物品</span>
+        </button>
+        <button type="button" class="sidebar-item ${activeTab === 'footprint' ? 'active' : ''}" data-action="switch-tab" data-tab="footprint">
+          ${icon('footprint', 19)} <span>今日足迹</span>
+        </button>
+        <button type="button" class="sidebar-item ${activeTab === 'stats' ? 'active' : ''}" data-action="switch-tab" data-tab="stats">
+          ${icon('chart', 19)} <span>消费统计</span>
+        </button>
+        <button type="button" class="sidebar-item ${activeTab === 'settings' ? 'active' : ''}" data-action="switch-tab" data-tab="settings">
+          ${icon('settings', 19)} <span>设置与同步</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-actions">
+        <button type="button" class="btn-primary full-width" style="padding:10px 14px;font-size:14px;" data-action="open-add-item">
+          ${icon('plus', 17)} 记一件物品
+        </button>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+          <button type="button" class="btn-secondary" style="padding:8px 6px;font-size:12px;" data-action="open-batch-combo">
+            ${icon('zap', 14)} 套装打卡
+          </button>
+          <button type="button" class="btn-secondary" style="padding:8px 6px;font-size:12px;" data-action="${syncCfg.token ? 'quick-cloud-sync' : 'open-cloud-sync'}">
+            ${icon('cloud', 14)} ${syncCfg.token ? '云同步' : '配同步'}
+          </button>
+        </div>
+      </div>
+    </aside>
+  `;
+}
 
 const DONUT_COLORS = ['#007AFF', '#34C759', '#FF9500', '#AF52DE', '#FF3B30', '#5AC8FA', '#FF2D55', '#8E8E93'];
 
@@ -607,6 +655,7 @@ export function renderFootprintPage(state) {
     </header>
 
     <main class="content">
+      <div class="split-2col">
       <section class="section-card">
         <div class="section-head">
           <h2 class="section-title">使用足迹月历</h2>
@@ -676,6 +725,7 @@ export function renderFootprintPage(state) {
           </div>
         `}
       </section>
+      </div>
     </main>
   `;
 }
@@ -736,6 +786,8 @@ export function renderDetailPage(state) {
         </div>
       ` : ''}
 
+      <div class="${showUsageSection ? 'split-2col' : 'form-stack'}">
+      <div class="form-stack">
       <section class="detail-hero">
         <div class="detail-hero-top">
           ${renderAvatar(item, 'detail-avatar')}
@@ -891,8 +943,10 @@ export function renderDetailPage(state) {
           <p style="margin:2px 0;font-size:12px;color:var(--text-tertiary);">如换电池、配镜头、换滤芯或周期续费均可记于此，自动并入总净成本。</p>
         `}
       </section>
+      </div>
 
       ${showUsageSection ? `
+        <div class="form-stack">
         <section class="section-card">
           <div class="section-head">
             <h2 class="section-title">使用月历（点击日期可补录）</h2>
@@ -957,7 +1011,9 @@ export function renderDetailPage(state) {
             <p style="margin:6px 0;font-size:13px;color:var(--text-tertiary);text-align:center;">还没有打卡流水，点击上方按钮记录第一次使用吧。</p>
           `}
         </section>
+        </div>
       ` : ''}
+      </div>
     </main>
   `;
 }
@@ -1145,6 +1201,7 @@ export function renderStatsPage(state) {
       </div>
 
       ${state.statsPeriod === 'month' ? renderMonthReviewBody(state) : `
+        <div class="bento-grid">
         <section class="detail-hero">
           <div class="metrics-grid">
             <div class="metric-box">
@@ -1276,6 +1333,7 @@ export function renderStatsPage(state) {
             `;
           }).join('') : `<p style="margin:0;color:var(--text-tertiary);font-size:13px;">还没有已退役的物品。某件东西用完或转卖后，标记退役即可在这里回看最终日均成本。</p>`}
         </section>
+        </div>
       `}
     </main>
   `;
