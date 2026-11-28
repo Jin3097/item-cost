@@ -1,7 +1,8 @@
 // Bottom Sheet 弹窗组件集合（v3.0：全站等高对齐、苹果 Emoji 导入+常用库、存放位置、触摸拖拽分类排序）
 import { icon } from './icons.js';
-import { getTodayStr, formatMoney, formatNum, diffDays, addMonths } from './calc.js';
+import { getTodayStr, formatMoney, formatNum, diffDays, addMonths, advanceRecurringDate } from './calc.js';
 import { compressImageFile } from './db.js';
+import { getAIConfig, parseOfflineText, parseWithAI } from './ai_parser.js';
 
 export function esc(str) {
   return String(str ?? '')
@@ -68,45 +69,66 @@ export function mountSheet(title, bodyHtml, onMount) {
 /**
  * 新建 / 编辑物品弹窗
  */
-export function openItemFormModal({ item = null, categories = [], customEmojis = [], onSave, onSaveCustomEmojis }) {
+export function openItemFormModal({ item = null, prefill = null, categories = [], customEmojis = [], onSave, onSaveCustomEmojis }) {
   const isEdit = Boolean(item);
+  const src = item || prefill || null;
   const today = getTodayStr();
   const thisYear = new Date().getFullYear();
 
-  let selectedEmoji = item?.emoji || '📦';
+  let selectedEmoji = src?.emoji || '📦';
   let myEmojis = [...customEmojis];
-  let photoDataUrl = item?.photo || '';
-  let currentMode = item?.mode || 'count';
-  let priceType = item?.priceType || 'exact';
-  let datePrecision = item?.datePrecision || 'exact';
+  let photoDataUrl = src?.photo || '';
+  let currentMode = src?.mode || 'count';
+  let priceType = src?.priceType || 'exact';
+  let datePrecision = src?.datePrecision || 'exact';
+  let recurringType = src?.recurringType || 'none';
 
   const initFuzzyYear = datePrecision === 'year'
-    ? (item?.fuzzyDate || String(thisYear - 1))
+    ? (src?.fuzzyDate || String(thisYear - 1))
     : String(thisYear - 1);
   const initFuzzyMonth = datePrecision === 'month'
-    ? (item?.fuzzyDate || today.slice(0, 7))
+    ? (src?.fuzzyDate || today.slice(0, 7))
     : today.slice(0, 7);
   let fuzzySubMode = datePrecision === 'year' ? 'year' : 'month';
 
-  const initHistHours = item?.mode === 'duration' && item?.initialUsage
-    ? Number((item.initialUsage / 60).toFixed(1))
+  const initHistHours = src?.mode === 'duration' && src?.initialUsage
+    ? Number((src.initialUsage / 60).toFixed(1))
     : '';
-  const initHistCount = item?.mode === 'count' && item?.initialUsage
-    ? item.initialUsage
+  const initHistCount = src?.mode === 'count' && src?.initialUsage
+    ? src.initialUsage
     : '';
 
-  const catList = item?.category && !categories.includes(item.category)
-    ? [...categories, item.category]
+  const catList = src?.category && !categories.includes(src.category)
+    ? [...categories, src.category]
     : categories;
   const catOptions = catList.map((c) =>
-    `<option value="${esc(c)}" ${(item?.category || catList[0]) === c ? 'selected' : ''}>${esc(c)}</option>`
+    `<option value="${esc(c)}" ${(src?.category || catList[0]) === c ? 'selected' : ''}>${esc(c)}</option>`
   ).join('');
+  const hasAIKey = Boolean(getAIConfig().apiKey);
 
   const body = `
     <form class="form-stack" id="item-form">
+      ${!isEdit ? `
+        <div class="quick-parse-box">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+            <span class="form-section-title" style="color:var(--blue);">${icon('sparkles', 13)} 一句话 / 拍照智能预填</span>
+            <span style="font-size:11px;color:var(--text-tertiary);">${hasAIKey ? 'AI 引擎已就绪' : '免费离线速录'}</span>
+          </div>
+          <div class="quick-parse-row">
+            <input type="text" id="quick-parse-input" placeholder="如：昨天花128买维D 60粒 每次2粒 放药箱" />
+            <button type="button" id="quick-parse-btn" class="btn-quick solid" style="height:38px;border-radius:10px;padding:0 12px;white-space:nowrap;">识别</button>
+            <label class="btn-quick neutral" style="height:38px;border-radius:10px;padding:0 10px;cursor:pointer;" title="拍照/选图 AI 识图">
+              ${icon('camera', 15)}
+              <input type="file" id="quick-ai-photo" accept="image/*" style="display:none;" />
+            </label>
+          </div>
+          <span class="field-hint" id="quick-parse-status"></span>
+        </div>
+      ` : ''}
+
       <div class="field">
         <label>物品名称 *</label>
-        <input name="name" type="text" required maxlength="40" placeholder="例如：维生素D3、直筒牛仔裤、降噪耳机" value="${esc(item?.name || '')}" />
+        <input name="name" type="text" required maxlength="40" placeholder="例如：维生素D3、直筒牛仔裤、降噪耳机" value="${esc(src?.name || '')}" />
       </div>
 
       <div class="form-row-2">
@@ -116,7 +138,7 @@ export function openItemFormModal({ item = null, categories = [], customEmojis =
         </div>
         <div class="field">
           <label>存放位置 (选填)</label>
-          <input name="location" type="text" maxlength="24" placeholder="衣柜 / 药箱 / 抽屉" value="${esc(item?.location || '')}" />
+          <input name="location" type="text" maxlength="24" placeholder="衣柜 / 药箱 / 抽屉" value="${esc(src?.location || '')}" />
         </div>
       </div>
 
@@ -130,7 +152,7 @@ export function openItemFormModal({ item = null, categories = [], customEmojis =
         </div>
         <div class="field" id="price-input-wrap">
           <label id="price-input-label">购买价格 (元) *</label>
-          <input name="price" type="number" step="0.01" min="0" placeholder="0.00" value="${item && item.price !== null && item.price !== undefined && priceType !== 'gift' && priceType !== 'unknown' ? esc(item.price) : ''}" />
+          <input name="price" type="number" step="0.01" min="0" placeholder="0.00" value="${src && src.price !== null && src.price !== undefined && priceType !== 'gift' && priceType !== 'unknown' ? esc(src.price) : ''}" />
         </div>
         <span class="field-hint" id="price-hint"></span>
       </div>
@@ -148,18 +170,18 @@ export function openItemFormModal({ item = null, categories = [], customEmojis =
           <div class="field">
             <label>计量单位（点选或手填）</label>
             <div class="preset-pills" id="unit-presets">
-              ${UNIT_PRESETS.map((u) => `<button type="button" class="preset-pill ${(item?.unit || '次') === u ? 'active' : ''}" data-unit="${u}" style="padding:5px 10px;font-size:12px;">${u}</button>`).join('')}
+              ${UNIT_PRESETS.map((u) => `<button type="button" class="preset-pill ${(src?.unit || '次') === u ? 'active' : ''}" data-unit="${u}" style="padding:5px 10px;font-size:12px;">${u}</button>`).join('')}
             </div>
-            <input name="unit" type="text" maxlength="6" placeholder="次 / 粒 / 张 / ml" value="${esc(item?.unit || '次')}" style="margin-top:4px;" />
+            <input name="unit" type="text" maxlength="6" placeholder="次 / 粒 / 张 / ml" value="${esc(src?.unit || '次')}" style="margin-top:4px;" />
           </div>
           <div class="form-row-2">
             <div class="field">
               <label>总数量 (选填)</label>
-              <input name="totalQuantity" type="number" step="any" min="0" placeholder="如 60 粒 / 20 张" value="${item?.totalQuantity ? esc(item.totalQuantity) : ''}" />
+              <input name="totalQuantity" type="number" step="any" min="0" placeholder="如 60 粒 / 20 张" value="${src?.totalQuantity ? esc(src.totalQuantity) : ''}" />
             </div>
             <div class="field">
               <label>默认每次用量</label>
-              <input name="defaultStep" type="number" step="any" min="0.1" placeholder="默认 1" value="${item?.defaultStep ? esc(item.defaultStep) : '1'}" />
+              <input name="defaultStep" type="number" step="any" min="0.1" placeholder="默认 1" value="${src?.defaultStep ? esc(src.defaultStep) : '1'}" />
             </div>
           </div>
           <span class="field-hint" style="margin-top:-4px;">填了总量会自动展示剩余进度条，首页按钮自动变成「-每次用量」。</span>
@@ -172,7 +194,7 @@ export function openItemFormModal({ item = null, categories = [], customEmojis =
           </div>
           <div class="field" id="target-cost-wrap">
             <label id="target-label">目标单价 (选填)</label>
-            <input name="targetCost" type="number" step="0.1" min="0" placeholder="如 10" value="${item?.targetCost ? esc(item.targetCost) : ''}" />
+            <input name="targetCost" type="number" step="0.1" min="0" placeholder="如 10" value="${src?.targetCost ? esc(src.targetCost) : ''}" />
           </div>
         </div>
       </div>
@@ -188,11 +210,11 @@ export function openItemFormModal({ item = null, categories = [], customEmojis =
         <div id="date-exact-wrap" class="form-row-2">
           <div class="field">
             <label>购买日期 *</label>
-            <input name="purchaseDate" type="date" value="${esc(item?.purchaseDate || today)}" />
+            <input name="purchaseDate" type="date" value="${esc(src?.purchaseDate || today)}" />
           </div>
           <div class="field">
             <label>启用日期 (选填)</label>
-            <input name="startDate" type="date" value="${esc(item?.startDate || '')}" />
+            <input name="startDate" type="date" value="${esc(src?.startDate || '')}" />
           </div>
         </div>
 
@@ -220,16 +242,16 @@ export function openItemFormModal({ item = null, categories = [], customEmojis =
         <div class="form-row-2">
           <div class="field">
             <label>到期日期</label>
-            <input name="expiryDate" type="date" value="${esc(item?.expiryDate || '')}" />
+            <input name="expiryDate" type="date" value="${esc(src?.expiryDate || '')}" />
           </div>
           <div class="field">
             <label>开封保质 (月)</label>
-            <input name="paoMonths" type="number" min="0" max="120" step="1" placeholder="如 6 或 12" value="${item?.paoMonths ? esc(item.paoMonths) : ''}" />
+            <input name="paoMonths" type="number" min="0" max="120" step="1" placeholder="如 6 或 12" value="${src?.paoMonths ? esc(src.paoMonths) : ''}" />
           </div>
         </div>
         <div class="field">
           <label>保修到期日（数码/家电质保）</label>
-          <input name="warrantyDate" type="date" value="${esc(item?.warrantyDate || '')}" />
+          <input name="warrantyDate" type="date" value="${esc(src?.warrantyDate || '')}" />
           <div class="preset-pills" id="warranty-presets" style="margin-top:4px;">
             <button type="button" class="preset-pill" data-w-months="12" style="padding:5px 10px;font-size:12px;">购日起 1 年保</button>
             <button type="button" class="preset-pill" data-w-months="24" style="padding:5px 10px;font-size:12px;">2 年保</button>
@@ -237,7 +259,56 @@ export function openItemFormModal({ item = null, categories = [], customEmojis =
             <button type="button" class="preset-pill" data-w-months="0" style="padding:5px 10px;font-size:12px;">清空</button>
           </div>
         </div>
-        <span class="field-hint">保质期/保修期均在到期前 30 天温和提醒；保修过期后静默显示已过保。</span>
+      </div>
+
+      <div class="form-section-box">
+        <div class="form-section-title">${icon('repeat', 12)} 周期订阅 / 定期耗材更换（选填）</div>
+        <div class="field">
+          <select name="recurringType" id="recurring-type-select">
+            <option value="none" ${recurringType === 'none' ? 'selected' : ''}>非周期物品</option>
+            <option value="monthly" ${recurringType === 'monthly' ? 'selected' : ''}>按月续费（会员/iCloud/月卡）</option>
+            <option value="quarterly" ${recurringType === 'quarterly' ? 'selected' : ''}>按季续费（每 3 个月）</option>
+            <option value="yearly" ${recurringType === 'yearly' ? 'selected' : ''}>按年续费（年费会员/域名）</option>
+            <option value="custom_days" ${recurringType === 'custom_days' ? 'selected' : ''}>自定义每 N 天更换（牙刷头/滤芯）</option>
+          </select>
+        </div>
+        <div id="recurring-extra-wrap" class="form-stack" style="gap:9px;display:none;">
+          <div class="form-row-2">
+            <div class="field" id="recurring-days-field" style="display:none;">
+              <label>更换周期 (天)</label>
+              <input name="recurringDays" type="number" min="1" max="1000" placeholder="如 90" value="${src?.recurringDays ? esc(src.recurringDays) : '90'}" />
+            </div>
+            <div class="field">
+              <label>下次到期/更换日</label>
+              <input name="nextDueDate" type="date" value="${esc(src?.nextDueDate || '')}" />
+            </div>
+            <div class="field">
+              <label>每期费用 (元)</label>
+              <input name="recurringFee" type="number" step="0.01" min="0" placeholder="默认同原价" value="${src?.recurringFee !== undefined && src?.recurringFee !== '' ? esc(src.recurringFee) : ''}" />
+            </div>
+          </div>
+          <span class="field-hint">到期前 7 天自动在首页顶部提醒续费或更换，点击「已续费/已更换」一键顺延。</span>
+        </div>
+      </div>
+
+      <div class="form-section-box">
+        <div class="form-section-title">大件家底估值（选填，用于统计页残值估算）</div>
+        <div class="form-row-2">
+          <div class="field">
+            <label>预计寿命 (月)</label>
+            <input name="lifeMonths" type="number" min="0" max="600" step="1" placeholder="如 36 个月" value="${src?.lifeMonths ? esc(src.lifeMonths) : ''}" />
+          </div>
+          <div class="field">
+            <label>手动二手估值 (元)</label>
+            <input name="manualValue" type="number" min="0" step="1" placeholder="优先于折旧" value="${src?.manualValue !== undefined && src?.manualValue !== '' && src?.manualValue !== null ? esc(src.manualValue) : ''}" />
+          </div>
+        </div>
+        <div class="preset-pills" id="life-presets">
+          <button type="button" class="preset-pill" data-life-m="12" style="padding:4px 9px;font-size:12px;">1年</button>
+          <button type="button" class="preset-pill" data-life-m="24" style="padding:4px 9px;font-size:12px;">2年</button>
+          <button type="button" class="preset-pill" data-life-m="36" style="padding:4px 9px;font-size:12px;">3年</button>
+          <button type="button" class="preset-pill" data-life-m="60" style="padding:4px 9px;font-size:12px;">5年</button>
+        </div>
       </div>
 
       <div class="field">
@@ -270,14 +341,15 @@ export function openItemFormModal({ item = null, categories = [], customEmojis =
 
       <div class="field">
         <label>备注（选填）</label>
-        <textarea name="note" rows="2" maxlength="160" placeholder="服用说明、尺码型号或使用心得…">${esc(item?.note || '')}</textarea>
+        <textarea name="note" rows="2" maxlength="160" placeholder="服用说明、尺码型号或使用心得…">${esc(src?.note || '')}</textarea>
       </div>
 
-      <button type="submit" class="btn-primary full-width">${isEdit ? '保存修改' : '添加到我的物品'}</button>
+      <button type="submit" class="btn-primary full-width">${isEdit ? '保存修改' : (prefill ? '确认回购建档' : '添加到我的物品')}</button>
     </form>
   `;
 
-  mountSheet(isEdit ? '编辑物品' : '记一件新物品', body, (sheet) => {
+  const modalTitle = isEdit ? '编辑物品' : (prefill ? '回购同款 · 新建物品' : '记一件新物品');
+  mountSheet(modalTitle, body, (sheet) => {
     const form = sheet.querySelector('#item-form');
     const priceWrap = sheet.querySelector('#price-input-wrap');
     const priceLabel = sheet.querySelector('#price-input-label');
@@ -483,6 +555,122 @@ export function openItemFormModal({ item = null, categories = [], customEmojis =
       if (targetDate) form.elements.warrantyDate.value = targetDate;
     });
 
+    // 周期订阅/耗材联动
+    const recSelect = sheet.querySelector('#recurring-type-select');
+    const recExtra = sheet.querySelector('#recurring-extra-wrap');
+    const recDaysField = sheet.querySelector('#recurring-days-field');
+    const updateRecUI = () => {
+      recurringType = recSelect.value;
+      recExtra.style.display = recurringType === 'none' ? 'none' : '';
+      recDaysField.style.display = recurringType === 'custom_days' ? '' : 'none';
+      if (recurringType !== 'none' && !form.elements.nextDueDate.value) {
+        const base = (datePrecision === 'exact' && form.elements.purchaseDate.value) || today;
+        const autoNext = advanceRecurringDate(base, recurringType, Number(form.elements.recurringDays.value) || 90);
+        if (autoNext) form.elements.nextDueDate.value = autoNext;
+      }
+    };
+    updateRecUI();
+    recSelect.addEventListener('change', updateRecUI);
+
+    // 寿命快选
+    sheet.querySelector('#life-presets').addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-life-m]');
+      if (!btn) return;
+      form.elements.lifeMonths.value = btn.dataset.lifeM;
+    });
+
+    // 一句话 / 拍照智能预填（离线 + AI 双引擎）
+    const applyParsedToForm = (parsed) => {
+      if (!parsed) return;
+      if (parsed.name) form.elements.name.value = parsed.name;
+      if (parsed.category && Array.from(form.elements.category.options).some((o) => o.value === parsed.category)) {
+        form.elements.category.value = parsed.category;
+      }
+      if (parsed.location) form.elements.location.value = parsed.location;
+      if (parsed.price !== null && parsed.price !== undefined) {
+        priceType = parsed.priceType || 'exact';
+        form.elements.price.value = parsed.price;
+        updatePriceUI();
+      }
+      if (parsed.mode) {
+        currentMode = parsed.mode;
+        updateModeUI();
+      }
+      if (parsed.unit) form.elements.unit.value = parsed.unit;
+      if (parsed.totalQuantity > 0) form.elements.totalQuantity.value = parsed.totalQuantity;
+      if (parsed.defaultStep > 0) form.elements.defaultStep.value = parsed.defaultStep;
+      if (parsed.purchaseDate) {
+        datePrecision = 'exact';
+        form.elements.purchaseDate.value = parsed.purchaseDate;
+        updateDateUI();
+      }
+      if (parsed.expiryDate) form.elements.expiryDate.value = parsed.expiryDate;
+      if (parsed.paoMonths > 0) form.elements.paoMonths.value = parsed.paoMonths;
+      if (parsed.recurringType && parsed.recurringType !== 'none') {
+        recSelect.value = parsed.recurringType;
+        if (parsed.recurringDays > 0) form.elements.recurringDays.value = parsed.recurringDays;
+        updateRecUI();
+      }
+      if (parsed.emoji) {
+        selectedEmoji = parsed.emoji;
+        refreshEmojiSelection();
+      }
+      if (parsed.note) form.elements.note.value = parsed.note;
+    };
+
+    const quickInput = sheet.querySelector('#quick-parse-input');
+    const quickBtn = sheet.querySelector('#quick-parse-btn');
+    const quickStatus = sheet.querySelector('#quick-parse-status');
+    const quickPhoto = sheet.querySelector('#quick-ai-photo');
+
+    const runQuickParse = async (imgUrl = '') => {
+      const txt = (quickInput?.value || '').trim();
+      if (!txt && !imgUrl) return;
+      quickBtn.disabled = true;
+      quickStatus.textContent = imgUrl ? '正在调用 AI 识别图片…' : (hasAIKey ? '正在智能解析…' : '离线速录解析中…');
+      try {
+        const res = hasAIKey || imgUrl
+          ? await parseWithAI({ text: txt, imageDataUrl: imgUrl, categories: catList, todayStr: today })
+          : parseOfflineText(txt, catList, today);
+        applyParsedToForm(res);
+        quickStatus.textContent = `已自动预填「${res.name || '物品'}」，请核对下方信息后保存。`;
+      } catch (err) {
+        if (!imgUrl && txt) {
+          const fallback = parseOfflineText(txt, catList, today);
+          applyParsedToForm(fallback);
+          quickStatus.textContent = `AI 不可用，已切换离线解析预填（${err.message}）`;
+        } else {
+          quickStatus.textContent = err.message || '识别失败';
+        }
+      } finally {
+        quickBtn.disabled = false;
+      }
+    };
+
+    quickBtn?.addEventListener('click', () => runQuickParse(''));
+    quickInput?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        runQuickParse('');
+      }
+    });
+    quickPhoto?.addEventListener('change', async () => {
+      const file = quickPhoto.files?.[0];
+      if (!file) return;
+      try {
+        const compressed = await compressImageFile(file);
+        photoDataUrl = compressed;
+        photoPreview.src = compressed;
+        photoPreview.style.display = '';
+        photoClear.style.display = '';
+        await runQuickParse(compressed);
+      } catch (err) {
+        quickStatus.textContent = err.message || '图片读取失败';
+      } finally {
+        quickPhoto.value = '';
+      }
+    });
+
     const photoInput = sheet.querySelector('#photo-input');
     const photoPreview = sheet.querySelector('#photo-preview');
     const photoClear = sheet.querySelector('#photo-clear');
@@ -573,6 +761,12 @@ export function openItemFormModal({ item = null, categories = [], customEmojis =
         expiryDate: String(fd.get('expiryDate') || '').trim(),
         paoMonths: Math.max(0, Math.round(Number(fd.get('paoMonths')) || 0)),
         warrantyDate: String(fd.get('warrantyDate') || '').trim(),
+        recurringType,
+        recurringDays: recurringType === 'custom_days' ? Math.max(1, Math.round(Number(fd.get('recurringDays')) || 90)) : 0,
+        nextDueDate: recurringType !== 'none' ? String(fd.get('nextDueDate') || '').trim() : '',
+        recurringFee: recurringType !== 'none' && String(fd.get('recurringFee') || '').trim() !== '' ? Math.max(0, Number(fd.get('recurringFee')) || 0) : '',
+        lifeMonths: Math.max(0, Math.round(Number(fd.get('lifeMonths')) || 0)),
+        manualValue: String(fd.get('manualValue') || '').trim() !== '' ? Math.max(0, Number(fd.get('manualValue')) || 0) : '',
         extraCosts: Array.isArray(item?.extraCosts) ? item.extraCosts : [],
         emoji: finalEmoji,
         photo: photoDataUrl,

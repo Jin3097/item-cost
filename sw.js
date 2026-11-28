@@ -1,4 +1,4 @@
-const CACHE_NAME = 'item-cost-pwa-v4';
+const CACHE_NAME = 'item-cost-pwa-v5';
 const ASSETS = [
   './',
   './index.html',
@@ -8,8 +8,11 @@ const ASSETS = [
   './js/calc.js',
   './js/db.js',
   './js/timer.js',
+  './js/sync.js',
+  './js/ai_parser.js',
   './js/modals.js',
   './js/modals_v4.js',
+  './js/modals_v5.js',
   './js/views.js',
   './js/app.js',
   './icons/icon.svg',
@@ -33,6 +36,8 @@ self.addEventListener('activate', (event) => {
 
 self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
+  // 第三方 API（GitHub Gist / AI 接口）不走离线静态缓存
+  if (!event.request.url.startsWith(self.location.origin)) return;
   event.respondWith(
     fetch(event.request)
       .then((res) => {

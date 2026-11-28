@@ -31,7 +31,7 @@ export function diffDays(startStr, endStr) {
 }
 
 /**
- * 日期加上若干个月（用于开封后保质月数 PAO 推算）
+ * 日期加上若干个月（用于开封后保质月数 PAO 推算与周期续费）
  */
 export function addMonths(dateStr, months) {
   if (!dateStr || !months) return null;
@@ -42,6 +42,34 @@ export function addMonths(dateStr, months) {
   const m = String(d.getUTCMonth() + 1).padStart(2, '0');
   const day = String(d.getUTCDate()).padStart(2, '0');
   return `${y}-${m}-${day}`;
+}
+
+/**
+ * 日期加上若干天（用于自定义周期耗材更换推算）
+ */
+export function addDays(dateStr, days) {
+  if (!dateStr || !days) return null;
+  const parts = dateStr.split('-').map(Number);
+  if (parts.length !== 3 || parts.some(Number.isNaN)) return null;
+  const d = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2] + Number(days)));
+  const y = d.getUTCFullYear();
+  const m = String(d.getUTCMonth() + 1).padStart(2, '0');
+  const day = String(d.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+/**
+ * 按周期类型推算下一次续费/更换日期
+ */
+export function advanceRecurringDate(baseDate, recurringType, recurringDays = 0) {
+  if (!baseDate || !recurringType || recurringType === 'none') return null;
+  if (recurringType === 'monthly') return addMonths(baseDate, 1);
+  if (recurringType === 'quarterly') return addMonths(baseDate, 3);
+  if (recurringType === 'yearly') return addMonths(baseDate, 12);
+  if (recurringType === 'custom_days' && Number(recurringDays) > 0) {
+    return addDays(baseDate, Number(recurringDays));
+  }
+  return null;
 }
 
 /**
@@ -404,6 +432,90 @@ export function computeItemMetrics(item, allLogs = [], todayStr = getTodayStr())
   }
   const hasWarrantyAlert = item.status === 'active' && warranty?.status === 'expiring';
 
+  // 12. 周期性订阅 / 定期耗材更换提醒（借鉴 Renewlet）
+  const recurringType = item.recurringType || 'none';
+  const recurringDays = Math.max(0, Math.round(Number(item.recurringDays) || 0));
+  let recurring = null;
+  if (recurringType !== 'none') {
+    const typeLabelMap = {
+      monthly: '按月续费',
+      quarterly: '按季续费',
+      yearly: '按年续费',
+      custom_days: `每 ${recurringDays || 30} 天更换`
+    };
+    const nextDueDate = (item.nextDueDate || '').trim()
+      || advanceRecurringDate(effectiveStart || todayStr, recurringType, recurringDays || 30);
+    const fee = item.recurringFee !== undefined && item.recurringFee !== '' && item.recurringFee !== null
+      ? Math.max(0, Number(item.recurringFee) || 0)
+      : (hasKnownPrice ? rawPrice : 0);
+    let monthlyCost = 0;
+    if (recurringType === 'monthly') monthlyCost = fee;
+    else if (recurringType === 'quarterly') monthlyCost = fee / 3;
+    else if (recurringType === 'yearly') monthlyCost = fee / 12;
+    else if (recurringType === 'custom_days') monthlyCost = fee * (30.4 / Math.max(1, recurringDays || 30));
+
+    const rDaysLeft = nextDueDate ? diffDays(todayStr, nextDueDate) : null;
+    let rStatus = 'ok';
+    let rLabel = nextDueDate ? `下次 ${nextDueDate}` : typeLabelMap[recurringType];
+    let rBadgeCls = 'badge-blue';
+    if (rDaysLeft !== null) {
+      if (rDaysLeft < 0) {
+        rStatus = 'overdue';
+        rLabel = `周期已逾期 ${Math.abs(rDaysLeft)} 天`;
+        rBadgeCls = 'badge-red';
+      } else if (rDaysLeft === 0) {
+        rStatus = 'due_soon';
+        rLabel = '今日到期/需更换';
+        rBadgeCls = 'badge-orange';
+      } else if (rDaysLeft <= 7) {
+        rStatus = 'due_soon';
+        rLabel = `${recurringType === 'custom_days' ? '即将更换' : '即将续费'} · 剩 ${rDaysLeft} 天`;
+        rBadgeCls = 'badge-orange';
+      }
+    }
+    recurring = {
+      type: recurringType,
+      typeLabel: typeLabelMap[recurringType] || '周期项',
+      days: recurringDays,
+      fee,
+      monthlyCost,
+      nextDueDate,
+      daysLeft: rDaysLeft,
+      status: rStatus,
+      label: rLabel,
+      badgeCls: rBadgeCls
+    };
+  }
+  const hasRecurringAlert = item.status === 'active' && Boolean(recurring && (recurring.status === 'due_soon' || recurring.status === 'overdue'));
+
+  // 13. 大件轻折旧估值（借鉴 worthbase / xiwu）
+  const lifeMonths = Math.max(0, Math.round(Number(item.lifeMonths) || 0));
+  const hasManualVal = item.manualValue !== '' && item.manualValue !== null && item.manualValue !== undefined && !Number.isNaN(Number(item.manualValue));
+  let valuation = null;
+  if (item.status === 'active' && (hasManualVal || (lifeMonths > 0 && hasKnownPrice && (rawPrice || 0) > 0 && holdingDays !== null))) {
+    const baseOrig = hasKnownPrice ? (rawPrice || 0) : 0;
+    let currentValue = 0;
+    let source = 'linear';
+    if (hasManualVal) {
+      currentValue = Math.max(0, Number(item.manualValue));
+      source = 'manual';
+    } else {
+      const ratio = Math.max(0, 1 - holdingDays / (lifeMonths * 30.4));
+      currentValue = Number((baseOrig * ratio).toFixed(2));
+      source = 'linear';
+    }
+    const depreciation = Math.max(0, Number((baseOrig - currentValue).toFixed(2)));
+    const retainPct = baseOrig > 0 ? Math.min(100, Math.max(0, Math.round((currentValue / baseOrig) * 100))) : 0;
+    valuation = {
+      source,
+      lifeMonths,
+      originalPrice: baseOrig,
+      currentValue,
+      depreciation,
+      retainPct
+    };
+  }
+
   return {
     priceType,
     hasKnownPrice,
@@ -443,6 +555,9 @@ export function computeItemMetrics(item, allLogs = [], todayStr = getTodayStr())
     hasExpiryAlert,
     warranty,
     hasWarrantyAlert,
+    recurring,
+    hasRecurringAlert,
+    valuation,
     activity,
     isLegacy,
     goal,
@@ -582,6 +697,16 @@ export function computeGlobalStats(items, allLogs, todayStr = getTodayStr(), opt
     }
   }
 
+  // 实物家底估值汇总（仅汇总在役且启用了估值/折旧的物品）
+  const valuedActive = active.filter((e) => Boolean(e.metrics.valuation));
+  const assetValuation = {
+    valuedCount: valuedActive.length,
+    originalTotal: valuedActive.reduce((s, e) => s + e.metrics.valuation.originalPrice, 0),
+    currentTotal: valuedActive.reduce((s, e) => s + e.metrics.valuation.currentValue, 0),
+    depreciationTotal: valuedActive.reduce((s, e) => s + e.metrics.valuation.depreciation, 0)
+  };
+  const monthlyRecurringTotal = active.reduce((s, e) => s + (e.metrics.recurring?.monthlyCost || 0), 0);
+
   return {
     totalCount: enriched.length,
     allTotalCount: allEnriched.length,
@@ -594,9 +719,12 @@ export function computeGlobalStats(items, allLogs, todayStr = getTodayStr(), opt
     totalNetCost,
     totalResale,
     activeDailyTotal,
+    monthlyRecurringTotal,
+    assetValuation,
     expiryAlertCount,
     expiredCount,
     warrantyAlertCount: allActive.filter((e) => e.metrics.hasWarrantyAlert).length,
+    recurringAlertCount: allActive.filter((e) => e.metrics.hasRecurringAlert).length,
     idleCount,
     lowOrIdleCount,
     legacyCount,
@@ -605,6 +733,67 @@ export function computeGlobalStats(items, allLogs, todayStr = getTodayStr(), opt
     bestValue,
     highestDaily,
     finishedList: finished.sort((a, b) => (b.metrics.effectiveEnd || '').localeCompare(a.metrics.effectiveEnd || ''))
+  };
+}
+
+/**
+ * 构建全局按月足迹日历（用于「足迹」Tab，统计每天使用了多少条/多少件）
+ */
+export function buildGlobalMonthFootprint(allLogs, year, month) {
+  const firstDay = new Date(year, month - 1, 1);
+  const startWeekday = firstDay.getDay();
+  const daysInMonth = new Date(year, month, 0).getDate();
+  const prefix = `${year}-${String(month).padStart(2, '0')}-`;
+
+  const dayMap = new Map();
+  for (const log of allLogs) {
+    if (!log.date || !log.date.startsWith(prefix)) continue;
+    const prev = dayMap.get(log.date) || { itemIds: new Set(), count: 0 };
+    prev.itemIds.add(log.itemId);
+    prev.count += 1;
+    dayMap.set(log.date, prev);
+  }
+
+  const cells = [];
+  for (let i = 0; i < startWeekday; i++) cells.push({ empty: true });
+  for (let d = 1; d <= daysInMonth; d++) {
+    const dateStr = `${prefix}${String(d).padStart(2, '0')}`;
+    const info = dayMap.get(dateStr);
+    cells.push({
+      empty: false,
+      day: d,
+      dateStr,
+      itemCount: info ? info.itemIds.size : 0,
+      logCount: info ? info.count : 0
+    });
+  }
+  return cells;
+}
+
+/**
+ * 获取指定日期的全局使用足迹明细
+ */
+export function buildFootprintDay(items, allLogs, dateStr) {
+  const itemMap = new Map(items.map((i) => [i.id, i]));
+  const dayLogs = allLogs
+    .filter((l) => l.date === dateStr && itemMap.has(l.itemId))
+    .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+  const uniqueItems = new Set(dayLogs.map((l) => l.itemId));
+  let totalMinutes = 0;
+  let totalCountEntries = 0;
+  const entries = dayLogs.map((log) => {
+    const item = itemMap.get(log.itemId);
+    if (item.mode === 'duration') totalMinutes += Number(log.amount) || 0;
+    else totalCountEntries += 1;
+    return { log, item };
+  });
+  return {
+    dateStr,
+    uniqueItemCount: uniqueItems.size,
+    logCount: entries.length,
+    totalMinutes,
+    totalCountEntries,
+    entries
   };
 }
 

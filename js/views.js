@@ -1,4 +1,4 @@
-// 核心页面视图渲染函数（v4.0：套装批量入口、心愿单冷静期、维护配件费与保修、全部/年度/月度消费复盘）
+// 核心页面视图渲染函数（v5.0：4 Tab 含「足迹」日记页、GitHub云同步入口、周期订阅/耗材、回购同款、实物家底估值、精简统计页）
 import { icon } from './icons.js';
 import {
   computeItemMetrics,
@@ -6,15 +6,19 @@ import {
   computeGlobalStats,
   computePeriodReview,
   buildMonthCalendar,
+  buildGlobalMonthFootprint,
+  buildFootprintDay,
   formatMoney,
   formatNum,
   formatDuration,
   formatClock,
   getTodayStr
 } from './calc.js';
+import { getSyncConfig } from './sync.js';
+import { getAIConfig, AI_PRESETS } from './ai_parser.js';
 import { esc } from './modals.js';
 
-export const APP_VERSION = 'v4.0';
+export const APP_VERSION = 'v5.0';
 
 const DONUT_COLORS = ['#007AFF', '#34C759', '#FF9500', '#AF52DE', '#FF3B30', '#5AC8FA', '#FF2D55', '#8E8E93'];
 
@@ -33,6 +37,13 @@ function renderStatusBadges(metrics, compact = false) {
   }
   if (metrics.hasWarrantyAlert && metrics.warranty) {
     list.push(`<span class="badge badge-orange">${esc(compact ? `保修剩${metrics.warranty.daysLeft}天` : metrics.warranty.label)}</span>`);
+  }
+  if (metrics.recurring && metrics.activity.code !== 'retired') {
+    if (metrics.hasRecurringAlert) {
+      list.push(`<span class="badge ${metrics.recurring.badgeCls}">${esc(compact ? '周期到期' : metrics.recurring.label)}</span>`);
+    } else if (!compact) {
+      list.push(`<span class="badge badge-blue">${esc(metrics.recurring.typeLabel)}</span>`);
+    }
   }
   if (!compact) {
     if (metrics.priceType === 'gift') {
@@ -64,7 +75,9 @@ function getCostDisplay(item, metrics) {
         : (metrics.holdingDays !== null ? `已用 ${metrics.holdingDays} 天` : '服役中');
   } else if (metrics.dailyCost !== null) {
     mainCostHtml = `<div class="cost-big ${metrics.tone}">${formatMoney(metrics.dailyCost, metrics.isDailyEstimate)}<span class="cost-unit">/天</span></div>`;
-    if (item.mode === 'count') {
+    if (metrics.recurring) {
+      subCostText = `月均 ${formatMoney(metrics.recurring.monthlyCost)}/月`;
+    } else if (item.mode === 'count') {
       subCostText = metrics.unitCost !== null
         ? `${formatMoney(metrics.unitCost, metrics.isUnitEstimate)}/${esc(metrics.unitLabel)}`
         : (metrics.consumable?.baseUnitPrice != null ? `基准 ${formatMoney(metrics.consumable.baseUnitPrice)}/${esc(metrics.unitLabel)}` : '暂无使用');
@@ -110,7 +123,9 @@ function renderItemCard(item, metrics, activeTimer) {
       : `持有 ${metrics.holdingDays} 天${metrics.isDateEstimate ? '（估）' : ''}`;
 
   let usageText = '';
-  if (metrics.consumable) {
+  if (metrics.recurring && item.status === 'active') {
+    usageText = `下次 ${esc(metrics.recurring.nextDueDate || '-')}`;
+  } else if (metrics.consumable) {
     usageText = `已用 ${formatNum(metrics.totalAmount)} / ${formatNum(metrics.consumable.totalQuantity)} ${esc(metrics.unitLabel)}`;
   } else if (item.mode === 'count') {
     usageText = `已用 ${formatNum(metrics.totalAmount)} ${esc(metrics.unitLabel)} · ${metrics.usedDays} 天`;
@@ -122,10 +137,16 @@ function renderItemCard(item, metrics, activeTimer) {
 
   let footerActions = '';
   if (item.status === 'active') {
-    if (item.mode === 'count') {
+    if (metrics.recurring && item.mode === 'days') {
+      const btnText = metrics.recurring.type === 'custom_days' ? '已更换' : '已续费';
+      footerActions = `
+        <button type="button" class="btn-quick neutral" data-action="open-finish" data-id="${esc(item.id)}">停用</button>
+        <button type="button" class="btn-quick solid" data-action="open-renew-cycle" data-id="${esc(item.id)}">${btnText}</button>
+      `;
+    } else if (item.mode === 'count') {
       if (metrics.consumable?.isDepleted) {
         footerActions = `
-          <button type="button" class="btn-quick neutral" data-action="open-log" data-id="${esc(item.id)}">补录</button>
+          <button type="button" class="btn-quick neutral" data-action="repurchase-item" data-id="${esc(item.id)}">回购同款</button>
           <button type="button" class="btn-quick green" data-action="open-finish" data-id="${esc(item.id)}">已用完 · 去退役</button>
         `;
       } else if (metrics.consumable) {
@@ -151,7 +172,10 @@ function renderItemCard(item, metrics, activeTimer) {
       footerActions = `<button type="button" class="btn-quick neutral" data-action="open-finish" data-id="${esc(item.id)}">标记退役</button>`;
     }
   } else {
-    footerActions = `<span class="badge badge-gray">退役于 ${esc(metrics.effectiveEnd)}</span>`;
+    footerActions = `
+      <span class="badge badge-gray">退役于 ${esc(metrics.effectiveEnd)}</span>
+      <button type="button" class="btn-quick" data-action="repurchase-item" data-id="${esc(item.id)}">${icon('copy', 12)} 回购同款</button>
+    `;
   }
 
   let barHtml = '';
@@ -211,7 +235,7 @@ function renderItemCard(item, metrics, activeTimer) {
       ${barHtml}
 
       <div class="item-card-footer">
-        <span class="usage-summary-pill">${icon(item.mode === 'duration' ? 'clock' : 'calendar', 13)} ${usageText}</span>
+        <span class="usage-summary-pill">${icon(metrics.recurring ? 'repeat' : (item.mode === 'duration' ? 'clock' : 'calendar'), 13)} ${usageText}</span>
         <div class="quick-actions">${footerActions}</div>
       </div>
     </article>
@@ -227,7 +251,9 @@ function renderGridCard(item, metrics, activeTimer) {
 
   let quickBtn = '';
   if (item.status === 'active') {
-    if (item.mode === 'count') {
+    if (metrics.recurring && item.mode === 'days') {
+      quickBtn = `<button type="button" class="btn-quick solid" style="padding:4px 9px;font-size:12px;" data-action="open-renew-cycle" data-id="${esc(item.id)}">${metrics.recurring.type === 'custom_days' ? '已换' : '续费'}</button>`;
+    } else if (item.mode === 'count') {
       if (metrics.consumable?.isDepleted) {
         quickBtn = `<button type="button" class="btn-quick green" style="padding:4px 9px;font-size:12px;" data-action="open-finish" data-id="${esc(item.id)}">去退役</button>`;
       } else {
@@ -241,7 +267,7 @@ function renderGridCard(item, metrics, activeTimer) {
       quickBtn = `<span style="font-size:11px;color:var(--text-tertiary);">${metrics.holdingDays !== null ? `${metrics.holdingDays}天` : '服役中'}</span>`;
     }
   } else {
-    quickBtn = `<span style="font-size:11px;color:var(--text-tertiary);">已退役</span>`;
+    quickBtn = `<button type="button" class="btn-quick" style="padding:4px 8px;font-size:11px;" data-action="repurchase-item" data-id="${esc(item.id)}">回购</button>`;
   }
 
   return `
@@ -273,7 +299,7 @@ function renderGridCard(item, metrics, activeTimer) {
 }
 
 /**
- * 渲染心愿单 / 冷静期视图（首页第 2 分段）
+ * 渲染心愿单 / 冷静期视图
  */
 function renderWishlistSection(state) {
   const todayStr = getTodayStr();
@@ -369,11 +395,12 @@ function renderWishlistSection(state) {
  * 首页：物品列表 / 心愿单 / 网格页
  */
 export function renderItemsPage(state) {
-  const { items, logs, categories, wishlist, filterStatus, filterTag, filterCategory, searchQuery, sortBy, viewMode, activeTimer } = state;
+  const { items, logs, categories, wishlist, filterStatus, filterTag, filterCategory, searchQuery, sortBy, viewMode, activeTimer, syncBusy } = state;
   const stats = computeGlobalStats(items, logs);
   const todayStr = getTodayStr();
   const timerItem = activeTimer ? items.find((i) => i.id === activeTimer.itemId) : null;
   const waitingWishCount = wishlist.filter((w) => w.status === 'waiting').length;
+  const syncCfg = getSyncConfig();
 
   const enrichedAll = items.map((item) => ({ item, metrics: computeItemMetrics(item, logs, todayStr) }));
   const statusPool = enrichedAll.filter(({ item }) => (filterStatus === 'active' ? item.status === 'active' : item.status !== 'active'));
@@ -387,7 +414,7 @@ export function renderItemsPage(state) {
   let list = statusPool
     .filter(({ metrics }) => {
       if (filterStatus !== 'active' || filterTag === 'all') return true;
-      if (filterTag === 'expiry') return metrics.hasExpiryAlert || metrics.hasWarrantyAlert;
+      if (filterTag === 'expiry') return metrics.hasExpiryAlert || metrics.hasWarrantyAlert || metrics.hasRecurringAlert;
       if (filterTag === 'frequent') return metrics.activity.code === 'frequent';
       if (filterTag === 'low_idle') return metrics.activity.code === 'low' || metrics.activity.code === 'idle';
       if (filterTag === 'legacy') return metrics.isLegacy;
@@ -408,17 +435,22 @@ export function renderItemsPage(state) {
     if (sortBy === 'daily_asc') return (a.metrics.dailyCost ?? 999999) - (b.metrics.dailyCost ?? 999999);
     if (sortBy === 'price_desc') return (b.metrics.netCost ?? -1) - (a.metrics.netCost ?? -1);
     if (sortBy === 'recent_used') return (b.metrics.lastUsedDate || '').localeCompare(a.metrics.lastUsedDate || '');
-    if (sortBy === 'expiry_asc') return (a.metrics.expiry?.daysLeft ?? 999999) - (b.metrics.expiry?.daysLeft ?? 999999);
+    if (sortBy === 'expiry_asc') {
+      const aMin = Math.min(a.metrics.expiry?.daysLeft ?? 999999, a.metrics.recurring?.daysLeft ?? 999999);
+      const bMin = Math.min(b.metrics.expiry?.daysLeft ?? 999999, b.metrics.recurring?.daysLeft ?? 999999);
+      return aMin - bMin;
+    }
     return (b.item.createdAt || 0) - (a.item.createdAt || 0);
   });
 
   const extraCats = Object.keys(catCountMap).filter((c) => !categories.includes(c));
   const usedCats = ['全部', ...categories, ...extraCats];
-  const totalAlertCount = stats.expiryAlertCount + stats.warrantyAlertCount;
+  const totalAlertCount = stats.expiryAlertCount + stats.warrantyAlertCount + stats.recurringAlertCount;
 
   let alertBannerHtml = '';
   if (filterStatus !== 'wishlist' && (totalAlertCount > 0 || stats.idleCount > 0)) {
     const parts = [];
+    if (stats.recurringAlertCount > 0) parts.push(`${stats.recurringAlertCount} 件周期到期`);
     if (stats.expiryAlertCount > 0) parts.push(`${stats.expiryAlertCount} 件注意保质期`);
     if (stats.warrantyAlertCount > 0) parts.push(`${stats.warrantyAlertCount} 件保修临期`);
     if (stats.idleCount > 0) parts.push(`${stats.idleCount} 件闲置吃灰`);
@@ -439,6 +471,9 @@ export function renderItemsPage(state) {
       <div class="top-bar-row">
         <h1 class="page-title">物尽其用</h1>
         <div style="display:flex;align-items:center;gap:8px;">
+          <button type="button" class="icon-btn" data-action="${syncCfg.token ? 'quick-cloud-sync' : 'open-cloud-sync'}" aria-label="云端同步" title="${syncCfg.token ? '一键云端智能同步' : '配置 GitHub 云同步'}" style="${syncBusy ? 'color:var(--blue);' : ''}">
+            ${icon('cloud', 17)}
+          </button>
           <button type="button" class="icon-btn" data-action="open-batch-combo" aria-label="套装与批量打卡" title="套装与批量打卡">
             ${icon('zap', 17)}
           </button>
@@ -493,7 +528,7 @@ export function renderItemsPage(state) {
         ${filterStatus === 'active' ? `
           <div class="chip-scroll">
             <button type="button" class="chip ${filterTag === 'all' ? 'active' : ''}" data-action="set-tag" data-val="all">全部状态</button>
-            <button type="button" class="chip ${filterTag === 'expiry' ? 'active' : ''}" data-action="set-tag" data-val="expiry">保质/保修${totalAlertCount ? `<span class="chip-count">${totalAlertCount}</span>` : ''}</button>
+            <button type="button" class="chip ${filterTag === 'expiry' ? 'active' : ''}" data-action="set-tag" data-val="expiry">保质/保修/周期${totalAlertCount ? `<span class="chip-count">${totalAlertCount}</span>` : ''}</button>
             <button type="button" class="chip ${filterTag === 'frequent' ? 'active' : ''}" data-action="set-tag" data-val="frequent">经常使用</button>
             <button type="button" class="chip ${filterTag === 'low_idle' ? 'active' : ''}" data-action="set-tag" data-val="low_idle">闲置少用${stats.lowOrIdleCount ? `<span class="chip-count">${stats.lowOrIdleCount}</span>` : ''}</button>
             <button type="button" class="chip ${filterTag === 'legacy' ? 'active' : ''}" data-action="set-tag" data-val="legacy">存量旧物${stats.legacyCount ? `<span class="chip-count">${stats.legacyCount}</span>` : ''}</button>
@@ -537,7 +572,7 @@ export function renderItemsPage(state) {
           <section class="empty-state">
             <div class="empty-emoji">${items.length === 0 ? '🧾' : '🔍'}</div>
             <h3 class="empty-title">${items.length === 0 ? '还没有记录任何物品' : '没有符合条件的物品'}</h3>
-            <p class="empty-sub">${items.length === 0 ? '记录每件东西的价格、余量、保质期与使用次数，自动算出平均每天花你多少钱。' : '试试切换状态、分类或清空搜索词。'}</p>
+            <p class="empty-sub">${items.length === 0 ? '支持一句话速录、药品余量、保质期提醒与自动日均计算。' : '试试切换状态、分类或清空搜索词。'}</p>
             <div style="display:flex;gap:10px;flex-wrap:wrap;justify-content:center;margin-top:4px;">
               <button type="button" class="btn-primary" data-action="open-add-item">${icon('plus', 16)} 记第一件物品</button>
               ${items.length === 0 ? `<button type="button" class="btn-secondary" data-action="seed-sample">载入示例数据</button>` : ''}
@@ -550,7 +585,103 @@ export function renderItemsPage(state) {
 }
 
 /**
- * 物品详情页（含保修期、维护/配件费全成本明细、月历与流水）
+ * 新 Tab：「足迹」全局按天使用日记页
+ */
+export function renderFootprintPage(state) {
+  const todayStr = getTodayStr();
+  const selDate = state.footprintDate || todayStr;
+  const fpYear = state.fpYear;
+  const fpMonth = state.fpMonth;
+  const calCells = buildGlobalMonthFootprint(state.logs, fpYear, fpMonth);
+  const dayData = buildFootprintDay(state.items, state.logs, selDate);
+
+  return `
+    <header class="top-bar">
+      <div class="top-bar-row">
+        <h1 class="page-title">今日足迹</h1>
+        <div style="display:flex;align-items:center;gap:8px;">
+          ${selDate !== todayStr ? `<button type="button" class="btn-quick neutral" data-action="fp-go-today">回今天</button>` : ''}
+          <button type="button" class="icon-btn primary" data-action="open-batch-combo" aria-label="套装或批量打卡" title="批量打卡">${icon('zap', 17)}</button>
+        </div>
+      </div>
+    </header>
+
+    <main class="content">
+      <section class="section-card">
+        <div class="section-head">
+          <h2 class="section-title">使用足迹月历</h2>
+          <div class="cal-nav">
+            <button type="button" class="cal-nav-btn" data-action="fp-prev-month" aria-label="上个月">${icon('chevronLeft', 16)}</button>
+            <span style="font-size:13px;font-weight:600;min-width:74px;text-align:center;">${fpYear}年${fpMonth}月</span>
+            <button type="button" class="cal-nav-btn" data-action="fp-next-month" aria-label="下个月">${icon('chevronRight', 16)}</button>
+          </div>
+        </div>
+        <div class="cal-weekdays">
+          <span>日</span><span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span>
+        </div>
+        <div class="cal-grid">
+          ${calCells.map((cell) => {
+            if (cell.empty) return '<div class="cal-day empty"></div>';
+            let cls = 'cal-day';
+            if (cell.dateStr === todayStr) cls += ' today';
+            if (cell.itemCount > 0) cls += cell.itemCount >= 3 ? ' has-log-heavy' : ' has-log';
+            if (cell.dateStr === selDate) cls += ' footprint-day-selected';
+            return `
+              <button type="button" class="${cls}" data-action="fp-pick-day" data-date="${cell.dateStr}">
+                <span>${cell.day}</span>
+                ${cell.itemCount > 0 ? `<span class="cal-day-dot">${cell.itemCount}件</span>` : ''}
+              </button>
+            `;
+          }).join('')}
+        </div>
+      </section>
+
+      <section class="section-card">
+        <div class="section-head">
+          <div>
+            <h2 class="section-title">${selDate === todayStr ? '今天' : esc(selDate)}用了这些</h2>
+            <div class="settings-desc" style="margin-top:2px;">共 ${dayData.uniqueItemCount} 件物品 · ${dayData.logCount} 条记录${dayData.totalMinutes > 0 ? ` · 时长 ${formatDuration(dayData.totalMinutes)}` : ''}</div>
+          </div>
+          <button type="button" class="btn-quick" data-action="open-batch-combo">${icon('plus', 13)} 批量补录</button>
+        </div>
+
+        ${dayData.entries.length > 0 ? `
+          <div class="log-list">
+            ${dayData.entries.map(({ log, item }) => {
+              const isCons = item.mode === 'count' && Number(item.totalQuantity) > 0;
+              const valText = item.mode === 'duration'
+                ? formatDuration(log.amount)
+                : `${isCons ? '-' : '+'}${formatNum(log.amount)} ${esc(item.unit || '次')}`;
+              return `
+                <div class="log-row">
+                  <div style="display:flex;align-items:center;gap:10px;min-width:0;cursor:pointer;" data-action="open-detail" data-id="${esc(item.id)}">
+                    <span style="font-size:22px;flex-shrink:0;">${esc(item.emoji || '📦')}</span>
+                    <div style="min-width:0;">
+                      <div style="font-weight:600;font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(item.name)}</div>
+                      <div class="log-note">${esc(item.category || '其他')}${log.note ? ` · ${esc(log.note)}` : ''}</div>
+                    </div>
+                  </div>
+                  <div class="log-val-col">
+                    <span class="log-amount">${valText}</span>
+                    <button type="button" class="btn-quick neutral" style="padding:4px 8px;font-size:12px;" data-action="edit-log" data-log-id="${esc(log.id)}" data-id="${esc(item.id)}">编辑</button>
+                  </div>
+                </div>
+              `;
+            }).join('')}
+          </div>
+        ` : `
+          <div style="text-align:center;padding:18px 8px;">
+            <div style="font-size:28px;margin-bottom:6px;">🗓️</div>
+            <p style="margin:0;font-size:13px;color:var(--text-tertiary);">${selDate === todayStr ? '今天还没有使用记录，点右上角 ⚡ 一键批量打卡吧！' : '这一天没有打卡记录。'}</p>
+          </div>
+        `}
+      </section>
+    </main>
+  `;
+}
+
+/**
+ * 物品详情页（含周期订阅、大件估值折旧、回购同款、维护费、保修与月历）
  */
 export function renderDetailPage(state) {
   const item = state.items.find((i) => i.id === state.selectedItemId);
@@ -584,6 +715,7 @@ export function renderDetailPage(state) {
         </button>
         <span class="top-bar-center-title">${esc(item.name)}</span>
         <div style="display:flex;gap:8px;">
+          <button type="button" class="icon-btn" data-action="repurchase-item" data-id="${esc(item.id)}" aria-label="回购同款" title="回购同款">${icon('copy', 16)}</button>
           <button type="button" class="icon-btn" data-action="edit-item" data-id="${esc(item.id)}" aria-label="编辑">${icon('edit', 16)}</button>
           <button type="button" class="icon-btn" data-action="delete-item" data-id="${esc(item.id)}" aria-label="删除" style="color:var(--red);">${icon('trash', 16)}</button>
         </div>
@@ -620,6 +752,30 @@ export function renderDetailPage(state) {
             </div>
           </div>
         </div>
+
+        ${metrics.recurring ? `
+          <div class="metric-box" style="${metrics.hasRecurringAlert ? 'background:var(--orange-soft);' : ''}">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+              <div>
+                <div class="metric-box-label">${icon('repeat', 12)} ${esc(metrics.recurring.typeLabel)} · 月均 ${formatMoney(metrics.recurring.monthlyCost)}/月</div>
+                <div style="font-size:15px;font-weight:700;margin-top:2px;">${esc(metrics.recurring.label)}</div>
+              </div>
+              ${item.status === 'active' ? `<button type="button" class="btn-quick solid" data-action="open-renew-cycle" data-id="${esc(item.id)}">${metrics.recurring.type === 'custom_days' ? '已更换' : '已续费'}</button>` : ''}
+            </div>
+          </div>
+        ` : ''}
+
+        ${metrics.valuation ? `
+          <div class="metric-box">
+            <div class="goal-bar-head" style="margin-bottom:5px;">
+              <span style="font-weight:700;color:var(--text);">当前估算残值 ${formatMoney(metrics.valuation.currentValue)}</span>
+              <span>${metrics.valuation.source === 'manual' ? '手动二手估值' : `按 ${metrics.valuation.lifeMonths} 个月线性折旧`} · 保值 ${metrics.valuation.retainPct}%</span>
+            </div>
+            <div class="goal-bar-track" style="height:6px;">
+              <div class="goal-bar-fill done" style="width:${metrics.valuation.retainPct}%"></div>
+            </div>
+          </div>
+        ` : ''}
 
         ${metrics.consumable ? `
           <div class="metric-box">
@@ -694,7 +850,7 @@ export function renderDetailPage(state) {
           ${item.status === 'active' ? `
             ${item.mode === 'count' ? `
               <button type="button" class="btn-primary" style="flex:1;" data-action="quick-plus" data-id="${esc(item.id)}">${metrics.consumable ? `-${formatNum(metrics.defaultStep)}` : `+${formatNum(metrics.defaultStep)}`} ${esc(metrics.unitLabel)}</button>
-              <button type="button" class="btn-secondary" data-action="open-log" data-id="${esc(item.id)}">自定义用量/补录</button>
+              <button type="button" class="btn-secondary" data-action="open-log" data-id="${esc(item.id)}">自定义用量</button>
             ` : item.mode === 'duration' ? `
               <button type="button" class="btn-primary" style="flex:1;" data-action="open-log" data-id="${esc(item.id)}">记录时长</button>
               ${isTiming
@@ -702,17 +858,18 @@ export function renderDetailPage(state) {
                 : `<button type="button" class="btn-secondary" data-action="start-timer" data-id="${esc(item.id)}">${icon('play', 14)} 开始计时</button>`
               }
             ` : ''}
-            <button type="button" class="btn-secondary" style="${item.mode === 'days' ? 'flex:1;' : ''}" data-action="open-finish" data-id="${esc(item.id)}">${icon('flag', 15)} 标记退役/转卖</button>
+            <button type="button" class="btn-secondary" style="${item.mode === 'days' ? 'flex:1;' : ''}" data-action="open-finish" data-id="${esc(item.id)}">${icon('flag', 15)} 标记退役</button>
           ` : `
-            <button type="button" class="btn-secondary" style="flex:1;" data-action="open-finish" data-id="${esc(item.id)}">修改退役信息</button>
-            <button type="button" class="btn-primary" style="flex:1;" data-action="reopen-item" data-id="${esc(item.id)}">${icon('refresh', 15)} 重新启用</button>
+            <button type="button" class="btn-primary" style="flex:1;" data-action="repurchase-item" data-id="${esc(item.id)}">${icon('copy', 15)} 回购同款</button>
+            <button type="button" class="btn-secondary" data-action="open-finish" data-id="${esc(item.id)}">改退役</button>
+            <button type="button" class="btn-secondary" data-action="reopen-item" data-id="${esc(item.id)}">${icon('refresh', 15)} 重启</button>
           `}
         </div>
       </section>
 
       <section class="section-card">
         <div class="section-head">
-          <h2 class="section-title">${icon('wrench', 15)} 维护 / 配件费 (${formatMoney(metrics.extraCostTotal)})</h2>
+          <h2 class="section-title">${icon('wrench', 15)} 维护 / 配件 / 续费记录 (${formatMoney(metrics.extraCostTotal)})</h2>
           <button type="button" class="btn-quick" data-action="open-add-extra-cost" data-id="${esc(item.id)}">${icon('plus', 14)} 追加费用</button>
         </div>
         ${metrics.extraCosts.length > 0 ? `
@@ -731,7 +888,7 @@ export function renderDetailPage(state) {
             `).join('')}
           </div>
         ` : `
-          <p style="margin:2px 0;font-size:12px;color:var(--text-tertiary);">如换电池、配镜头、换滤芯、干洗保养等可追加于此，自动并入总净成本。</p>
+          <p style="margin:2px 0;font-size:12px;color:var(--text-tertiary);">如换电池、配镜头、换滤芯或周期续费均可记于此，自动并入总净成本。</p>
         `}
       </section>
 
@@ -866,36 +1023,31 @@ function renderDonutChart(byCategory, totalNetCost) {
 }
 
 /**
- * 年度 / 月度消费复盘视图
+ * 月度消费复盘视图（已按要求精简隐藏年度报告）
  */
-function renderPeriodReviewBody(state) {
+function renderMonthReviewBody(state) {
   const review = computePeriodReview(
     state.items,
     state.logs,
     state.wishlist,
-    state.statsPeriod,
+    'month',
     state.reviewYear,
     state.reviewMonth,
     getTodayStr(),
     { exactOnly: state.statsExactOnly }
   );
-  const titleText = state.statsPeriod === 'year'
-    ? `${state.reviewYear} 年度复盘`
-    : `${state.reviewYear} 年 ${state.reviewMonth} 月复盘`;
-
-  const maxMonthSpend = Math.max(1, ...review.monthlySpend.map((m) => m.spend));
 
   return `
     <div class="period-nav">
-      <button type="button" class="cal-nav-btn" data-action="review-prev" aria-label="上一个周期">${icon('chevronLeft', 16)}</button>
-      <span style="font-size:16px;font-weight:700;min-width:130px;text-align:center;">${titleText}</span>
-      <button type="button" class="cal-nav-btn" data-action="review-next" aria-label="下一个周期">${icon('chevronRight', 16)}</button>
+      <button type="button" class="cal-nav-btn" data-action="review-prev" aria-label="上个月">${icon('chevronLeft', 16)}</button>
+      <span style="font-size:16px;font-weight:700;min-width:130px;text-align:center;">${state.reviewYear} 年 ${state.reviewMonth} 月复盘</span>
+      <button type="button" class="cal-nav-btn" data-action="review-next" aria-label="下个月">${icon('chevronRight', 16)}</button>
     </div>
 
     <section class="detail-hero">
       <div class="metrics-grid">
         <div class="metric-box">
-          <div class="metric-box-label">本期净花费</div>
+          <div class="metric-box-label">本月净花费</div>
           <div class="metric-box-val" style="color:var(--blue);">${formatMoney(review.boughtNetCost)}</div>
           <div class="metric-box-hint">新购 ${review.boughtCount} 件${review.periodExtraCost > 0 ? ` · 维护 ${formatMoney(review.periodExtraCost)}` : ''}</div>
         </div>
@@ -906,51 +1058,28 @@ function renderPeriodReviewBody(state) {
         </div>
       </div>
 
-      ${(review.bestValueItem || review.dustyItem || review.priciestItem) ? `
+      ${(review.bestValueItem || review.dustyItem) ? `
         <div class="review-award-grid">
           ${review.bestValueItem ? `
             <div class="award-card" data-action="open-detail" data-id="${esc(review.bestValueItem.item.id)}">
-              <span style="font-size:11px;color:var(--green);font-weight:700;">🏆 本期真香王</span>
+              <span style="font-size:11px;color:var(--green);font-weight:700;">🏆 本月最值好物</span>
               <span style="font-weight:700;font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(review.bestValueItem.item.emoji || '')} ${esc(review.bestValueItem.item.name)}</span>
-              <span style="font-size:12px;color:var(--text-tertiary);">日均仅 ${formatMoney(review.bestValueItem.metrics.dailyCost)}/天</span>
+              <span style="font-size:12px;color:var(--text-tertiary);">日均 ${formatMoney(review.bestValueItem.metrics.dailyCost)}/天</span>
             </div>
           ` : ''}
           ${review.dustyItem ? `
             <div class="award-card" data-action="open-detail" data-id="${esc(review.dustyItem.item.id)}">
-              <span style="font-size:11px;color:var(--orange);font-weight:700;">🕸️ 留意吃灰王</span>
+              <span style="font-size:11px;color:var(--orange);font-weight:700;">🕸️ 留意少用</span>
               <span style="font-weight:700;font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(review.dustyItem.item.emoji || '')} ${esc(review.dustyItem.item.name)}</span>
               <span style="font-size:12px;color:var(--text-tertiary);">${esc(review.dustyItem.metrics.activity.shortLabel)} · 净 ${formatMoney(review.dustyItem.metrics.netCost)}</span>
-            </div>
-          ` : ''}
-          ${review.priciestItem ? `
-            <div class="award-card" style="grid-column:span 2;" data-action="open-detail" data-id="${esc(review.priciestItem.item.id)}">
-              <span style="font-size:11px;color:var(--blue);font-weight:700;">💸 本期最大单笔投入</span>
-              <span style="font-weight:700;font-size:14px;">${esc(review.priciestItem.item.emoji || '')} ${esc(review.priciestItem.item.name)} · ${formatMoney(review.priciestItem.metrics.netCost)}</span>
             </div>
           ` : ''}
         </div>
       ` : ''}
     </section>
 
-    ${state.statsPeriod === 'year' ? `
-      <section class="section-card">
-        <h2 class="section-title">${state.reviewYear} 年各月花费趋势</h2>
-        <div class="month-bars" aria-label="年度各月消费柱状图">
-          ${review.monthlySpend.map((m) => {
-            const pct = m.spend > 0 ? Math.max(10, Math.round((m.spend / maxMonthSpend) * 100)) : 5;
-            return `
-              <div class="month-bar-col" title="${m.month}月：${formatMoney(m.spend)}">
-                <div class="month-bar-stick ${m.spend <= 0 ? 'zero' : ''}" style="height:${pct}%;"></div>
-                <span class="month-bar-label">${m.month}月</span>
-              </div>
-            `;
-          }).join('')}
-        </div>
-      </section>
-    ` : ''}
-
     <section class="section-card">
-      <h2 class="section-title">本期购入明细 (${review.boughtItems.length})</h2>
+      <h2 class="section-title">本月购入明细 (${review.boughtItems.length})</h2>
       ${review.boughtItems.length > 0 ? review.boughtItems.map(({ item, metrics }) => `
         <div class="rank-item" data-action="open-detail" data-id="${esc(item.id)}">
           <div style="display:flex;align-items:center;gap:10px;min-width:0;">
@@ -965,13 +1094,13 @@ function renderPeriodReviewBody(state) {
             <div style="font-size:11px;color:var(--text-tertiary);">${metrics.dailyCost !== null ? `${formatMoney(metrics.dailyCost)}/天` : ''}</div>
           </div>
         </div>
-      `).join('') : `<p style="margin:0;color:var(--text-tertiary);font-size:13px;">本期暂无新购入记录。</p>`}
+      `).join('') : `<p style="margin:0;color:var(--text-tertiary);font-size:13px;">本月暂无新购入记录。</p>`}
     </section>
   `;
 }
 
 /**
- * 统计看板页（全部 / 年度复盘 / 月度复盘）
+ * 统计看板页（精简为：全部总览 | 月度复盘 + 实物家底估值卡）
  */
 export function renderStatsPage(state) {
   const stats = computeGlobalStats(state.items, state.logs, getTodayStr(), {
@@ -990,6 +1119,8 @@ export function renderStatsPage(state) {
     { key: 'retired', label: '已退役', color: 'var(--text-tertiary)' }
   ].filter((d) => (stats.activityDist[d.key] || 0) > 0);
 
+  const av = stats.assetValuation;
+
   return `
     <header class="top-bar">
       <div class="top-bar-row">
@@ -998,9 +1129,8 @@ export function renderStatsPage(state) {
     </header>
 
     <main class="content">
-      <div class="segmented three">
-        <button type="button" class="segmented-btn ${state.statsPeriod === 'all' ? 'active' : ''}" data-action="set-stats-period" data-val="all">全部总览</button>
-        <button type="button" class="segmented-btn ${state.statsPeriod === 'year' ? 'active' : ''}" data-action="set-stats-period" data-val="year">年度复盘</button>
+      <div class="segmented">
+        <button type="button" class="segmented-btn ${state.statsPeriod !== 'month' ? 'active' : ''}" data-action="set-stats-period" data-val="all">全部总览</button>
         <button type="button" class="segmented-btn ${state.statsPeriod === 'month' ? 'active' : ''}" data-action="set-stats-period" data-val="month">月度复盘</button>
       </div>
 
@@ -1014,13 +1144,13 @@ export function renderStatsPage(state) {
         </button>
       </div>
 
-      ${state.statsPeriod !== 'all' ? renderPeriodReviewBody(state) : `
+      ${state.statsPeriod === 'month' ? renderMonthReviewBody(state) : `
         <section class="detail-hero">
           <div class="metrics-grid">
             <div class="metric-box">
               <div class="metric-box-label">在役综合日均</div>
               <div class="metric-box-val" style="color:var(--blue);">${formatMoney(stats.activeDailyTotal)}<span class="cost-unit">/天</span></div>
-              <div class="metric-box-hint">正在服役 ${stats.activeCount} 件</div>
+              <div class="metric-box-hint">正在服役 ${stats.activeCount} 件${stats.monthlyRecurringTotal > 0 ? ` · 订阅 ${formatMoney(stats.monthlyRecurringTotal)}/月` : ''}</div>
             </div>
             <div class="metric-box">
               <div class="metric-box-label">全部净投入</div>
@@ -1033,6 +1163,31 @@ export function renderStatsPage(state) {
               ✨ 冷静心愿单已累计帮你防剁手省下 ${formatMoney(totalSavedAll)}
             </div>
           ` : ''}
+        </section>
+
+        <section class="valuation-hero">
+          <div style="display:flex;align-items:center;justify-content:space-between;">
+            <span style="font-size:13px;font-weight:700;">💼 我的实物家底估值</span>
+            <span class="badge badge-blue">已估值 ${av.valuedCount} 件大件</span>
+          </div>
+          ${av.valuedCount > 0 ? `
+            <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;">
+              <div>
+                <div class="summary-label">当前估算残值</div>
+                <div style="font-size:18px;font-weight:800;color:var(--green);">${formatMoney(av.currentTotal)}</div>
+              </div>
+              <div>
+                <div class="summary-label">大件原始投入</div>
+                <div style="font-size:16px;font-weight:700;">${formatMoney(av.originalTotal)}</div>
+              </div>
+              <div>
+                <div class="summary-label">累计折旧折损</div>
+                <div style="font-size:16px;font-weight:700;color:var(--orange);">${formatMoney(av.depreciationTotal)}</div>
+              </div>
+            </div>
+          ` : `
+            <p style="margin:0;font-size:12px;color:var(--text-secondary);">在手机、电脑、相机等大件的编辑页填上「预计寿命」或「手动二手估值」，即可在这里实时查看你家里在役大件大概还值多少钱。</p>
+          `}
         </section>
 
         <section class="section-card">
@@ -1127,19 +1282,46 @@ export function renderStatsPage(state) {
 }
 
 /**
- * 设置页
+ * 设置页（GitHub 私有 Gist 云同步 + AI 本地配置 + 备份导出 + v5.0）
  */
 export function renderSettingsPage(state) {
   const themeLabel = state.theme === 'light' ? '始终浅色' : state.theme === 'dark' ? '始终深色' : '跟随系统';
+  const syncCfg = getSyncConfig();
+  const aiCfg = getAIConfig();
+  const aiPresetLabel = AI_PRESETS[aiCfg.provider]?.label || aiCfg.provider;
 
   return `
     <header class="top-bar">
       <div class="top-bar-row">
-        <h1 class="page-title">设置与备份</h1>
+        <h1 class="page-title">设置与同步</h1>
       </div>
     </header>
 
     <main class="content">
+      <section class="settings-group">
+        <button type="button" class="settings-row" data-action="open-cloud-sync">
+          <div class="settings-row-left">
+            <span class="settings-icon" style="background:var(--blue-soft);color:var(--blue);">${icon('cloud', 18)}</span>
+            <div>
+              <div style="font-weight:600;">GitHub 私有 Gist 云端同步</div>
+              <div class="settings-desc">${syncCfg.token ? (syncCfg.lastSyncSummary || '已配置，点击立即同步或调整加密') : '未配置 · 0 元跨设备智能合并，支持本地 AES 加密'}</div>
+            </div>
+          </div>
+          ${icon('chevronRight', 18)}
+        </button>
+
+        <button type="button" class="settings-row" data-action="open-ai-config">
+          <div class="settings-row-left">
+            <span class="settings-icon" style="background:var(--purple-soft);color:var(--purple);">${icon('sparkles', 18)}</span>
+            <div>
+              <div style="font-weight:600;">AI 一句话 / 拍照智能录入</div>
+              <div class="settings-desc">${aiCfg.apiKey ? `已配置 ${esc(aiPresetLabel)}（Key 仅存本机）` : '当前使用免费离线速录 · 填个人 Key 解锁拍照识图'}</div>
+            </div>
+          </div>
+          ${icon('chevronRight', 18)}
+        </button>
+      </section>
+
       <section class="settings-group">
         <button type="button" class="settings-row" data-action="export-backup">
           <div class="settings-row-left">
@@ -1247,14 +1429,14 @@ export function renderSettingsPage(state) {
       </section>
 
       <p style="text-align:center;font-size:12px;color:var(--text-tertiary);margin:6px 0 0;">
-        物尽其用 ${APP_VERSION} · 数据 100% 存储在手机本地 IndexedDB，不上传任何服务器。
+        物尽其用 ${APP_VERSION} · 默认 100% 本地存储，仅在你手动配置后同步至你的私有 Gist。
       </p>
     </main>
   `;
 }
 
 /**
- * 底部 Tab 导航栏
+ * 底部 4 Tab 导航栏（物品 | 足迹 | 统计 | 设置）
  */
 export function renderTabBar(activeTab) {
   return `
@@ -1262,6 +1444,10 @@ export function renderTabBar(activeTab) {
       <button type="button" class="tab-btn ${activeTab === 'items' ? 'active' : ''}" data-action="switch-tab" data-tab="items">
         ${icon('box', 21)}
         <span>物品</span>
+      </button>
+      <button type="button" class="tab-btn ${activeTab === 'footprint' ? 'active' : ''}" data-action="switch-tab" data-tab="footprint">
+        ${icon('footprint', 21)}
+        <span>足迹</span>
       </button>
       <button type="button" class="tab-btn ${activeTab === 'stats' ? 'active' : ''}" data-action="switch-tab" data-tab="stats">
         ${icon('chart', 21)}

@@ -10,14 +10,18 @@
     import {
       diffDays,
       addMonths,
+      advanceRecurringDate,
       computeItemMetrics,
       computeWishMetrics,
       buildMonthCalendar,
+      buildFootprintDay,
       computeGlobalStats,
       computePeriodReview,
       formatDuration,
       formatClock
     } from '../js/calc.js';
+    import { mergeSnapshots, encryptPayload, decryptPayload } from '../js/sync.js';
+    import { parseOfflineText } from '../js/ai_parser.js';
 
     const results = [];
     function assert(name, cond, detail = '') {
@@ -144,6 +148,61 @@
     const yrReview = computePeriodReview([cam, med], [...medLogs], [wish1, droppedWish], 'year', 2026, 3, '2026-03-20');
     assert('年度复盘净花费 = 3000 + 120 + 1000 = 4120，拔草省 2500', yrReview.boughtNetCost === 4120 && yrReview.savedMoney === 2500 && yrReview.savedCount === 1);
     assert('年度 12 个月柱状数组包含 1/2/3 月消费', yrReview.monthlySpend[0].spend === 3120 && yrReview.monthlySpend[1].spend === 400 && yrReview.monthlySpend[2].spend === 600);
+
+    // 10. v5.0：周期订阅与耗材更换、大件直线折旧、离线速录解析、足迹聚合、Gist双向合并与AES加密
+    assert('周期续费推算 monthly / custom_days 正确', advanceRecurringDate('2026-03-01', 'monthly') === '2026-04-01' && advanceRecurringDate('2026-03-01', 'custom_days', 90) === '2026-05-30');
+    const sub = {
+      id: 'sub1', name: 'iCloud 200G', price: 21, priceType: 'exact',
+      datePrecision: 'exact', purchaseDate: '2026-03-01', mode: 'days', status: 'active',
+      recurringType: 'monthly', nextDueDate: '2026-03-25', recurringFee: 21
+    };
+    const mSub = computeItemMetrics(sub, [], '2026-03-20');
+    assert('周期订阅剩 5 天触发临期提醒且月均 21 元', mSub.hasRecurringAlert === true && mSub.recurring.daysLeft === 5 && mSub.recurring.monthlyCost === 21);
+
+    const laptop = {
+      id: 'lp1', name: '笔记本电脑', price: 6000, priceType: 'exact',
+      datePrecision: 'exact', purchaseDate: '2025-03-20', startDate: '2025-03-20',
+      mode: 'days', status: 'active', lifeMonths: 24 // 持有约 366 天，占 24*30.4=729.6 天约 50%
+    };
+    const mLap = computeItemMetrics(laptop, [], '2026-03-20');
+    assert('大件 24 个月直线折旧残值约 50%', mLap.valuation && mLap.valuation.retainPct >= 48 && mLap.valuation.retainPct <= 52, JSON.stringify(mLap.valuation));
+
+    const parsed = parseOfflineText('昨天花 128 买 维生素D3 60粒 每次2粒 放客厅药箱 明年8月到期', ['数码', '药品', '其他'], '2026-03-20');
+    assert('离线速录准确拆解价格/日期/总量/步长/位置/分类/保质期', parsed.price === 128 && parsed.purchaseDate === '2026-03-19' && parsed.totalQuantity === 60 && parsed.defaultStep === 2 && parsed.unit === '粒' && parsed.location === '客厅药箱' && parsed.category === '药品' && parsed.expiryDate === '2027-08-01', JSON.stringify(parsed));
+
+    const fp = buildFootprintDay([cam, med], [{ id: 'l_fp', itemId: 'm1', date: '2026-03-20', amount: 2 }], '2026-03-20');
+    assert('足迹按日聚合正确返回 1 件物品', fp.uniqueItemCount === 1 && fp.logCount === 1);
+
+    // Gist 双向智能合并（双端各新增 1 件 + 软删除墓碑不复活 + 无照片同步保护本机照片）
+    const nowTs = Date.now();
+    const localSnap = {
+      items: [
+        { id: 'a', name: '手机旧名', photo: 'data:img/local', updatedAt: nowTs - 5000, createdAt: nowTs - 10000 },
+        { id: 'b', name: '本地新增', updatedAt: nowTs, createdAt: nowTs },
+        { id: 'del1', name: '待删项', updatedAt: nowTs - 5000, createdAt: nowTs - 9000 }
+      ],
+      logs: [], combos: [], wishlist: [], categories: ['数码', '衣服'], customEmojis: ['🥟'],
+      deletedMap: { del1: nowTs }, metaUpdatedAt: nowTs - 1000
+    };
+    const remoteSnap = {
+      items: [
+        { id: 'a', name: '手机新名', photo: '', updatedAt: nowTs, createdAt: nowTs - 10000 },
+        { id: 'c', name: '远端新增', updatedAt: nowTs, createdAt: nowTs },
+        { id: 'del1', name: '待删项', updatedAt: nowTs - 5000, createdAt: nowTs - 9000 }
+      ],
+      logs: [], combos: [], wishlist: [], categories: ['衣服', '裤子'], customEmojis: ['🎸'],
+      deletedMap: {}, metaUpdatedAt: nowTs
+    };
+    const merged = mergeSnapshots(localSnap, remoteSnap, { includePhotos: false });
+    const itemA = merged.items.find((x) => x.id === 'a');
+    assert('双向智能合并保留双方新增、取新版本、墓碑防复活且保护本机照片', merged.items.length === 3 && itemA.name === '手机新名' && itemA.photo === 'data:img/local' && !merged.items.some((x) => x.id === 'del1') && merged.categories.includes('数码') && merged.categories.includes('裤子'));
+
+    // WebCrypto AES-GCM 端到端加密解密往返验证
+    const encText = await encryptPayload(JSON.stringify({ secret: '物尽其用v5' }), 'my-pass-123');
+    const decObj = await decryptPayload(encText, 'my-pass-123');
+    let wrongPassFailed = false;
+    try { await decryptPayload(encText, 'wrong-pass'); } catch { wrongPassFailed = true; }
+    assert('WebCrypto AES-GCM 加解密往返与错口令拦截正常', decObj.secret === '物尽其用v5' && wrongPassFailed === true);
 
     const passed = results.filter((r) => r.pass).length;
     const summary = `TESTS_RESULT: ${passed}/${results.length} PASSED\n` +

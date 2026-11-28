@@ -1,11 +1,15 @@
-// 主应用控制器（v4.0：套装一键打卡/批量撤销、单品维护费、心愿单冷静期、年度/月度消费复盘）
+// 主应用控制器（v5.0：4 Tab 含足迹页、GitHub Gist 自动/手动云同步、AI 速录、周期续费/耗材更换、回购同款）
 import {
+  genId,
   getAllData,
   saveItem,
   deleteItemWithLogs,
   saveLog,
   deleteLog,
   saveMeta,
+  recordDeletedIds,
+  getLocalSnapshot,
+  applySyncedSnapshot,
   renameCategoryForItems,
   exportBackupJSON,
   exportCSVText,
@@ -14,6 +18,7 @@ import {
 } from './db.js';
 import { computeItemMetrics, formatMoney, formatNum, formatDuration, formatClock, getTodayStr } from './calc.js';
 import { getActiveTimer, startTimer, finishTimer } from './timer.js';
+import { getSyncConfig, syncWithGitHubGist } from './sync.js';
 import {
   openItemFormModal,
   openLogModal,
@@ -28,7 +33,13 @@ import {
   openBatchComboModal
 } from './modals_v4.js';
 import {
+  openCloudSyncModal,
+  openAIConfigModal,
+  openRenewCycleModal
+} from './modals_v5.js';
+import {
   renderItemsPage,
+  renderFootprintPage,
   renderDetailPage,
   renderStatsPage,
   renderSettingsPage,
@@ -36,6 +47,7 @@ import {
 } from './views.js';
 
 const now = new Date();
+const todayInit = getTodayStr(now);
 const state = {
   items: [],
   logs: [],
@@ -45,26 +57,31 @@ const state = {
   wishlist: [],
   viewMode: 'list',
   theme: 'auto',
-  tab: 'items', // items | stats | settings
+  tab: 'items', // items | footprint | stats | settings
   selectedItemId: null,
-  filterStatus: 'active', // active | wishlist | finished
+  filterStatus: 'active',
   filterTag: 'all',
   filterCategory: '全部',
   searchQuery: '',
   sortBy: 'newest',
-  statsPeriod: 'all', // all | year | month
+  statsPeriod: 'all', // all | month
   reviewYear: now.getFullYear(),
   reviewMonth: now.getMonth() + 1,
   statsExactOnly: false,
+  footprintDate: todayInit,
+  fpYear: now.getFullYear(),
+  fpMonth: now.getMonth() + 1,
   calYear: now.getFullYear(),
   calMonth: now.getMonth() + 1,
-  activeTimer: getActiveTimer()
+  activeTimer: getActiveTimer(),
+  syncBusy: false
 };
 
 const appEl = document.getElementById('app');
 const toastRoot = document.getElementById('toast-root');
 let toastTimer = null;
 let clockIntervalId = null;
+let autoSyncTimer = null;
 
 function applyTheme(theme) {
   if (theme === 'light' || theme === 'dark') {
@@ -128,6 +145,40 @@ function triggerDownload(content, filename, mimeType) {
   URL.revokeObjectURL(url);
 }
 
+async function performCloudSync(cfg = getSyncConfig(), mode = 'merge', silent = false) {
+  if (state.syncBusy || !cfg.token) return;
+  if (!navigator.onLine) {
+    if (!silent) showToast('当前处于离线状态，联网后再试同步');
+    return;
+  }
+  state.syncBusy = true;
+  if (!silent) render();
+  try {
+    const localSnap = await getLocalSnapshot();
+    const res = await syncWithGitHubGist(localSnap, cfg, mode);
+    if (res.finalSnap) {
+      await applySyncedSnapshot(res.finalSnap);
+    }
+    await reloadData(false);
+    if (!silent) showToast(res.summary);
+  } catch (err) {
+    if (!silent) throw err;
+    console.warn('Silent auto-sync skipped:', err?.message);
+  } finally {
+    state.syncBusy = false;
+    render();
+  }
+}
+
+function scheduleAutoSync() {
+  const cfg = getSyncConfig();
+  if (!cfg.autoSync || !cfg.token) return;
+  clearTimeout(autoSyncTimer);
+  autoSyncTimer = setTimeout(() => {
+    performCloudSync(getSyncConfig(), 'merge', true).catch(() => {});
+  }, 3000);
+}
+
 function getAllCategoryCounts() {
   const counts = {};
   for (const it of state.items) {
@@ -149,13 +200,13 @@ function openCategoryManager() {
     },
     onSave: async (cats) => {
       await saveMeta('categories', cats);
-      await reloadData();
+      await reloadData(true);
       showToast('分类顺序与名称已保存');
     }
   });
 }
 
-async function reloadData() {
+async function reloadData(triggerSync = false) {
   try {
     const data = await getAllData();
     state.items = data.items;
@@ -170,6 +221,7 @@ async function reloadData() {
     applyTheme(state.theme);
     syncClockTicker();
     render();
+    if (triggerSync) scheduleAutoSync();
   } catch (err) {
     console.error('Load data failed:', err);
     appEl.innerHTML = `
@@ -188,6 +240,8 @@ function render() {
   let html = '';
   if (state.selectedItemId) {
     html = renderDetailPage(state);
+  } else if (state.tab === 'footprint') {
+    html = renderFootprintPage(state);
   } else if (state.tab === 'stats') {
     html = renderStatsPage(state);
   } else if (state.tab === 'settings') {
@@ -255,7 +309,7 @@ function bindDynamicInputs() {
         const text = await file.text();
         const replace = confirm('点击“确定”将覆盖现有数据；点击“取消”则合并到现有数据中。');
         const res = await importBackupJSON(text, replace ? 'replace' : 'merge');
-        await reloadData();
+        await reloadData(true);
         showToast(`恢复成功：导入 ${res.items} 件物品、${res.logs} 条记录`);
       } catch (err) {
         alert(err.message || '导入失败，请确认文件为本应用导出的 JSON');
@@ -277,7 +331,7 @@ function maybePromptDepletedFinish(item) {
           metrics,
           onSave: async (updatedItem) => {
             await saveItem(updatedItem);
-            await reloadData();
+            await reloadData(true);
             showToast(`「${updatedItem.name}」已退役，最终日均已锁定`);
           }
         });
@@ -359,39 +413,164 @@ appEl.addEventListener('click', async (e) => {
       break;
 
     case 'review-prev':
-      if (state.statsPeriod === 'year') {
+      state.reviewMonth -= 1;
+      if (state.reviewMonth < 1) {
+        state.reviewMonth = 12;
         state.reviewYear -= 1;
-      } else {
-        state.reviewMonth -= 1;
-        if (state.reviewMonth < 1) {
-          state.reviewMonth = 12;
-          state.reviewYear -= 1;
-        }
       }
       render();
       break;
 
     case 'review-next':
-      if (state.statsPeriod === 'year') {
+      state.reviewMonth += 1;
+      if (state.reviewMonth > 12) {
+        state.reviewMonth = 1;
         state.reviewYear += 1;
-      } else {
-        state.reviewMonth += 1;
-        if (state.reviewMonth > 12) {
-          state.reviewMonth = 1;
-          state.reviewYear += 1;
-        }
       }
       render();
       break;
+
+    case 'fp-prev-month':
+      state.fpMonth -= 1;
+      if (state.fpMonth < 1) {
+        state.fpMonth = 12;
+        state.fpYear -= 1;
+      }
+      render();
+      break;
+
+    case 'fp-next-month':
+      state.fpMonth += 1;
+      if (state.fpMonth > 12) {
+        state.fpMonth = 1;
+        state.fpYear += 1;
+      }
+      render();
+      break;
+
+    case 'fp-pick-day':
+      state.footprintDate = target.dataset.date;
+      render();
+      break;
+
+    case 'fp-go-today': {
+      const d = new Date();
+      state.footprintDate = getTodayStr(d);
+      state.fpYear = d.getFullYear();
+      state.fpMonth = d.getMonth() + 1;
+      render();
+      break;
+    }
+
+    case 'open-cloud-sync':
+      openCloudSyncModal({
+        onRunSync: async (cfg, mode) => {
+          await performCloudSync(cfg, mode, false);
+        }
+      });
+      break;
+
+    case 'quick-cloud-sync':
+      try {
+        await performCloudSync(getSyncConfig(), 'merge', false);
+      } catch (err) {
+        showToast(err.message || '云端同步失败');
+      }
+      break;
+
+    case 'open-ai-config':
+      openAIConfigModal({
+        onSaved: () => {
+          render();
+          showToast('AI 识别配置已保存到本机');
+        }
+      });
+      break;
+
+    case 'open-renew-cycle': {
+      const item = state.items.find((i) => i.id === id);
+      if (!item) return;
+      const metrics = computeItemMetrics(item, state.logs);
+      if (!metrics.recurring) return;
+      openRenewCycleModal({
+        item,
+        metrics,
+        onConfirm: async ({ fee, date, nextDueDate, note }) => {
+          const nextExtras = fee > 0
+            ? [{ id: genId('ec'), date, amount: fee, note }, ...(Array.isArray(item.extraCosts) ? item.extraCosts : [])]
+            : (Array.isArray(item.extraCosts) ? item.extraCosts : []);
+          await saveItem({ ...item, nextDueDate, extraCosts: nextExtras });
+          await reloadData(true);
+          showToast(`已顺延至 ${nextDueDate}${fee > 0 ? `，并计入 ${formatMoney(fee)}` : ''}`);
+        }
+      });
+      break;
+    }
+
+    case 'repurchase-item': {
+      const src = state.items.find((i) => i.id === id);
+      if (!src) return;
+      const today = getTodayStr();
+      const prefill = {
+        name: src.name,
+        price: src.price,
+        priceType: src.priceType || 'exact',
+        category: src.category,
+        location: src.location || '',
+        mode: src.mode,
+        unit: src.unit,
+        totalQuantity: src.totalQuantity || 0,
+        defaultStep: src.defaultStep || 1,
+        initialUsage: 0,
+        targetCost: src.targetCost || 0,
+        datePrecision: 'exact',
+        purchaseDate: today,
+        startDate: today,
+        expiryDate: '',
+        paoMonths: src.paoMonths || 0,
+        warrantyDate: '',
+        recurringType: src.recurringType || 'none',
+        recurringDays: src.recurringDays || 0,
+        recurringFee: src.recurringFee || '',
+        lifeMonths: src.lifeMonths || 0,
+        manualValue: '',
+        emoji: src.emoji || '📦',
+        photo: src.photo || '',
+        note: src.note || ''
+      };
+      openItemFormModal({
+        prefill,
+        categories: state.categories,
+        customEmojis: state.customEmojis,
+        onSaveCustomEmojis: async (list) => {
+          state.customEmojis = list;
+          await saveMeta('customEmojis', list);
+        },
+        onSave: async (payload) => {
+          await saveItem(payload);
+          state.selectedItemId = null;
+          state.tab = 'items';
+          state.filterStatus = 'active';
+          await reloadData(true);
+          showToast(`已回购建档「${payload.name}」`);
+        }
+      });
+      break;
+    }
 
     case 'open-batch-combo':
       openBatchComboModal({
         items: state.items,
         combos: state.combos,
         onSaveCombos: async (nextCombos) => {
-          state.combos = nextCombos;
-          await saveMeta('combos', nextCombos);
+          const oldIds = new Set(state.combos.map((c) => c.id));
+          const newIds = new Set(nextCombos.map((c) => c.id));
+          const removed = Array.from(oldIds).filter((cid) => !newIds.has(cid));
+          if (removed.length > 0) await recordDeletedIds(removed);
+          state.combos = nextCombos.map((c) => ({ ...c, updatedAt: c.updatedAt || Date.now() }));
+          await saveMeta('combos', state.combos);
           render();
+          scheduleAutoSync();
         },
         onRunBatch: async (entries, dateStr, noteLabel) => {
           const createdIds = [];
@@ -404,14 +583,14 @@ appEl.addEventListener('click', async (e) => {
             });
             createdIds.push(saved.id);
           }
-          await reloadData();
+          await reloadData(true);
           showToast(`${noteLabel}完成：已记录 ${createdIds.length} 件物品`, {
             label: '全部撤销',
             onClick: async () => {
               for (const lid of createdIds) {
                 await deleteLog(lid);
               }
-              await reloadData();
+              await reloadData(true);
               showToast(`已撤销刚才批量打卡的 ${createdIds.length} 条记录`);
             }
           });
@@ -427,7 +606,7 @@ appEl.addEventListener('click', async (e) => {
         onSave: async (ec) => {
           const nextExtras = [ec, ...(Array.isArray(item.extraCosts) ? item.extraCosts : [])];
           await saveItem({ ...item, extraCosts: nextExtras });
-          await reloadData();
+          await reloadData(true);
           showToast(`已追加维护费 +${formatMoney(ec.amount)} 并重算成本`);
         }
       });
@@ -441,7 +620,7 @@ appEl.addEventListener('click', async (e) => {
       if (!confirm('确定删除这笔维护/配件费吗？')) return;
       const nextExtras = (item.extraCosts || []).filter((c) => c.id !== ecId);
       await saveItem({ ...item, extraCosts: nextExtras });
-      await reloadData();
+      await reloadData(true);
       showToast('已删除该笔维护费');
       break;
     }
@@ -450,10 +629,10 @@ appEl.addEventListener('click', async (e) => {
       openWishFormModal({
         categories: state.categories,
         onSave: async (wish) => {
-          const next = [wish, ...state.wishlist];
+          const next = [{ ...wish, updatedAt: Date.now() }, ...state.wishlist];
           await saveMeta('wishlist', next);
           state.filterStatus = 'wishlist';
-          await reloadData();
+          await reloadData(true);
           showToast(`已将「${wish.name}」加入心愿单，冷静 ${wish.coolDays} 天`);
         }
       });
@@ -466,9 +645,9 @@ appEl.addEventListener('click', async (e) => {
         wish,
         categories: state.categories,
         onSave: async (updated) => {
-          const next = state.wishlist.map((w) => (w.id === updated.id ? updated : w));
+          const next = state.wishlist.map((w) => (w.id === updated.id ? { ...updated, updatedAt: Date.now() } : w));
           await saveMeta('wishlist', next);
-          await reloadData();
+          await reloadData(true);
           showToast('心愿已更新');
         }
       });
@@ -478,9 +657,9 @@ appEl.addEventListener('click', async (e) => {
     case 'drop-wish': {
       const wish = state.wishlist.find((w) => w.id === id);
       if (!wish) return;
-      const next = state.wishlist.map((w) => (w.id === id ? { ...w, status: 'dropped', resolvedDate: getTodayStr() } : w));
+      const next = state.wishlist.map((w) => (w.id === id ? { ...w, status: 'dropped', resolvedDate: getTodayStr(), updatedAt: Date.now() } : w));
       await saveMeta('wishlist', next);
-      await reloadData();
+      await reloadData(true);
       showToast(`太棒了！成功拔草「${wish.name}」，省下 ${formatMoney(wish.price)}`);
       break;
     }
@@ -509,6 +688,12 @@ appEl.addEventListener('click', async (e) => {
         expiryDate: '',
         paoMonths: 0,
         warrantyDate: '',
+        recurringType: 'none',
+        recurringDays: 0,
+        nextDueDate: '',
+        recurringFee: '',
+        lifeMonths: 0,
+        manualValue: '',
         extraCosts: [],
         emoji: wish.emoji || '📦',
         photo: '',
@@ -517,10 +702,10 @@ appEl.addEventListener('click', async (e) => {
         resalePrice: 0,
         endDate: ''
       });
-      const nextWishes = state.wishlist.map((w) => (w.id === id ? { ...w, status: 'bought', resolvedDate: today } : w));
+      const nextWishes = state.wishlist.map((w) => (w.id === id ? { ...w, status: 'bought', resolvedDate: today, updatedAt: Date.now() } : w));
       await saveMeta('wishlist', nextWishes);
       state.filterStatus = 'active';
-      await reloadData();
+      await reloadData(true);
       showToast(`「${wish.name}」已转为正式在役物品！`);
       break;
     }
@@ -530,8 +715,9 @@ appEl.addEventListener('click', async (e) => {
       if (!wish) return;
       if (!confirm(`确定删除心愿「${wish.name}」吗？`)) return;
       const next = state.wishlist.filter((w) => w.id !== id);
+      await recordDeletedIds([id]);
       await saveMeta('wishlist', next);
-      await reloadData();
+      await reloadData(true);
       showToast('已删除该条心愿');
       break;
     }
@@ -546,7 +732,7 @@ appEl.addEventListener('click', async (e) => {
         },
         onSave: async (payload) => {
           await saveItem(payload);
-          await reloadData();
+          await reloadData(true);
           showToast(`已添加「${payload.name}」`);
         }
       });
@@ -565,7 +751,7 @@ appEl.addEventListener('click', async (e) => {
         },
         onSave: async (payload) => {
           await saveItem(payload);
-          await reloadData();
+          await reloadData(true);
           showToast('物品信息已更新');
         }
       });
@@ -581,7 +767,7 @@ appEl.addEventListener('click', async (e) => {
       }
       await deleteItemWithLogs(id);
       state.selectedItemId = null;
-      await reloadData();
+      await reloadData(true);
       showToast(`已删除「${item.name}」`);
       break;
     }
@@ -595,7 +781,7 @@ appEl.addEventListener('click', async (e) => {
         ? Math.min(step, Math.max(0.1, before.consumable.remaining))
         : step;
       const saved = await saveLog({ itemId: item.id, date: getTodayStr(), amount, note: '' });
-      await reloadData();
+      await reloadData(true);
       const updated = computeItemMetrics(item, state.logs);
       if (maybePromptDepletedFinish(item)) break;
 
@@ -605,7 +791,7 @@ appEl.addEventListener('click', async (e) => {
       const verb = updated.consumable ? `-${formatNum(amount)}` : `+${formatNum(amount)}`;
       showToast(`「${item.name}」${verb} ${updated.unitLabel}${hint}`, async () => {
         await deleteLog(saved.id);
-        await reloadData();
+        await reloadData(true);
         showToast('已撤销刚才的记录');
       });
       break;
@@ -618,7 +804,7 @@ appEl.addEventListener('click', async (e) => {
         item,
         onSave: async (logData) => {
           await saveLog(logData);
-          await reloadData();
+          await reloadData(true);
           if (!maybePromptDepletedFinish(item)) {
             showToast(item.mode === 'duration' ? `已记录 ${formatDuration(logData.amount)}` : `已记录 ${formatNum(logData.amount)} ${item.unit || '次'}`);
           }
@@ -636,7 +822,7 @@ appEl.addEventListener('click', async (e) => {
         defaultDate: dateStr,
         onSave: async (logData) => {
           await saveLog(logData);
-          await reloadData();
+          await reloadData(true);
           if (!maybePromptDepletedFinish(item)) {
             showToast(`已记录 ${dateStr} 的使用`);
           }
@@ -654,12 +840,12 @@ appEl.addEventListener('click', async (e) => {
         log,
         onSave: async (logData) => {
           await saveLog(logData);
-          await reloadData();
+          await reloadData(true);
           showToast('记录已更新');
         },
         onDelete: async (logId) => {
           await deleteLog(logId);
-          await reloadData();
+          await reloadData(true);
           showToast('已删除该条记录');
         }
       });
@@ -696,7 +882,7 @@ appEl.addEventListener('click', async (e) => {
         defaultAmount: res.minutes,
         onSave: async (logData) => {
           await saveLog(logData);
-          await reloadData();
+          await reloadData(true);
           showToast(`计时已入账：${formatDuration(logData.amount)}`);
         }
       });
@@ -712,7 +898,7 @@ appEl.addEventListener('click', async (e) => {
         metrics,
         onSave: async (updatedItem) => {
           await saveItem(updatedItem);
-          await reloadData();
+          await reloadData(true);
           showToast(`「${updatedItem.name}」已退役，最终成本已锁定`);
         }
       });
@@ -723,7 +909,7 @@ appEl.addEventListener('click', async (e) => {
       const item = state.items.find((i) => i.id === id);
       if (!item) return;
       await saveItem({ ...item, status: 'active', endDate: '', resalePrice: 0 });
-      await reloadData();
+      await reloadData(true);
       showToast(`「${item.name}」已重新启用`);
       break;
     }
@@ -768,7 +954,7 @@ appEl.addEventListener('click', async (e) => {
       const order = ['auto', 'light', 'dark'];
       const next = order[(order.indexOf(state.theme) + 1) % order.length];
       await saveMeta('theme', next);
-      await reloadData();
+      await reloadData(false);
       break;
     }
 
@@ -782,7 +968,7 @@ appEl.addEventListener('click', async (e) => {
       state.filterStatus = 'active';
       state.filterTag = 'all';
       state.filterCategory = '全部';
-      await reloadData();
+      await reloadData(true);
       showToast('已载入 6 件演示物品');
       break;
 
@@ -811,5 +997,10 @@ if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
   });
 }
 
-// 启动加载
-reloadData();
+// 启动加载 + 可选静默自动云同步
+reloadData(false).then(() => {
+  const cfg = getSyncConfig();
+  if (cfg.autoSync && cfg.token && navigator.onLine) {
+    performCloudSync(cfg, 'merge', true).catch(() => {});
+  }
+});

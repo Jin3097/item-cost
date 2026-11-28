@@ -79,9 +79,79 @@ export async function getAllData() {
     customEmojis: Array.isArray(metaMap.customEmojis) ? metaMap.customEmojis : [],
     combos: Array.isArray(metaMap.combos) ? metaMap.combos : [],
     wishlist: Array.isArray(metaMap.wishlist) ? metaMap.wishlist : [],
+    deletedMap: metaMap.deletedMap && typeof metaMap.deletedMap === 'object' ? metaMap.deletedMap : {},
+    metaUpdatedAt: Number(metaMap.metaUpdatedAt) || 0,
     viewMode: metaMap.viewMode === 'grid' ? 'grid' : 'list',
     theme: metaMap.theme || 'auto'
   };
+}
+
+/**
+ * 记录软删除墓碑（用于多端云同步时不复活已删记录）
+ */
+export async function recordDeletedIds(ids = []) {
+  if (!Array.isArray(ids) || ids.length === 0) return;
+  const data = await getAllData();
+  const nextMap = { ...(data.deletedMap || {}) };
+  const now = Date.now();
+  for (const id of ids) {
+    if (id) nextMap[id] = now;
+  }
+  await saveMeta('deletedMap', nextMap);
+}
+
+/**
+ * 构造本地同步快照（不含 API Key 与 Token）
+ */
+export async function getLocalSnapshot() {
+  const data = await getAllData();
+  return {
+    app: 'item-cost-pwa',
+    version: 5,
+    metaUpdatedAt: data.metaUpdatedAt || 0,
+    deletedMap: data.deletedMap || {},
+    categories: data.categories,
+    customEmojis: data.customEmojis,
+    combos: data.combos,
+    wishlist: data.wishlist,
+    items: data.items,
+    logs: data.logs
+  };
+}
+
+/**
+ * 原子写入云端合并后的快照到本地 IndexedDB
+ */
+export async function applySyncedSnapshot(snap) {
+  await runTx(['items', 'logs', 'meta'], 'readwrite', (tx) => {
+    const itemStore = tx.objectStore('items');
+    const logStore = tx.objectStore('logs');
+    const metaStore = tx.objectStore('meta');
+    itemStore.clear();
+    logStore.clear();
+    for (const item of snap.items || []) {
+      if (item && item.id) itemStore.put(item);
+    }
+    for (const log of snap.logs || []) {
+      if (log && log.id) logStore.put(log);
+    }
+    if (Array.isArray(snap.categories) && snap.categories.length > 0) {
+      metaStore.put({ key: 'categories', value: snap.categories });
+    }
+    if (Array.isArray(snap.customEmojis)) {
+      metaStore.put({ key: 'customEmojis', value: snap.customEmojis });
+    }
+    if (Array.isArray(snap.combos)) {
+      metaStore.put({ key: 'combos', value: snap.combos });
+    }
+    if (Array.isArray(snap.wishlist)) {
+      metaStore.put({ key: 'wishlist', value: snap.wishlist });
+    }
+    if (snap.deletedMap && typeof snap.deletedMap === 'object') {
+      metaStore.put({ key: 'deletedMap', value: snap.deletedMap });
+    }
+    metaStore.put({ key: 'metaUpdatedAt', value: snap.metaUpdatedAt || Date.now() });
+  });
 }
 
 /**
@@ -184,6 +254,7 @@ export async function deleteItemWithLogs(itemId) {
     tx.oncomplete = resolve;
     tx.onerror = () => reject(tx.error);
   });
+  await recordDeletedIds([itemId, ...keys]);
 }
 
 export async function saveLog(log) {
@@ -194,7 +265,8 @@ export async function saveLog(log) {
     date: log.date || getTodayStr(),
     amount: Number(log.amount) || 0,
     note: (log.note || '').trim(),
-    createdAt: log.createdAt || now
+    createdAt: log.createdAt || now,
+    updatedAt: now
   };
   await runTx(['logs'], 'readwrite', (tx) => {
     tx.objectStore('logs').put(record);
@@ -206,11 +278,16 @@ export async function deleteLog(logId) {
   await runTx(['logs'], 'readwrite', (tx) => {
     tx.objectStore('logs').delete(logId);
   });
+  await recordDeletedIds([logId]);
 }
 
 export async function saveMeta(key, value) {
   await runTx(['meta'], 'readwrite', (tx) => {
-    tx.objectStore('meta').put({ key, value });
+    const store = tx.objectStore('meta');
+    store.put({ key, value });
+    if (key === 'categories' || key === 'customEmojis') {
+      store.put({ key: 'metaUpdatedAt', value: Date.now() });
+    }
   });
 }
 
