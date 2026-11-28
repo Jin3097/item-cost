@@ -1,10 +1,10 @@
 // IndexedDB 本地存储封装 + 图片压缩 + JSON 备份导出/导入
-import { getTodayStr } from './calc.js';
+import { getTodayStr, computeItemMetrics, formatNum } from './calc.js';
 
 const DB_NAME = 'item_cost_pwa_db';
 const DB_VERSION = 1;
 
-export const DEFAULT_CATEGORIES = ['数码', '服饰', '日用', '运动', '药品', '美护', '娱乐', '会员', '其他'];
+export const DEFAULT_CATEGORIES = ['数码', '衣服', '裤子', '鞋子', '日用', '药品', '美护', '运动', '其他'];
 
 let dbPromise = null;
 
@@ -76,8 +76,80 @@ export async function getAllData() {
     categories: Array.isArray(metaMap.categories) && metaMap.categories.length > 0
       ? metaMap.categories
       : [...DEFAULT_CATEGORIES],
+    customEmojis: Array.isArray(metaMap.customEmojis) ? metaMap.customEmojis : [],
+    viewMode: metaMap.viewMode === 'grid' ? 'grid' : 'list',
     theme: metaMap.theme || 'auto'
   };
+}
+
+/**
+ * 批量重命名分类（同时更新该分类下的所有已有物品）
+ */
+export async function renameCategoryForItems(oldName, newName) {
+  if (!oldName || !newName || oldName === newName) return;
+  const db = await openDB();
+  const tx = db.transaction(['items'], 'readwrite');
+  const store = tx.objectStore('items');
+  const items = await reqToPromise(store.getAll());
+  for (const it of items) {
+    if (it.category === oldName) {
+      store.put({ ...it, category: newName, updatedAt: Date.now() });
+    }
+  }
+  await new Promise((resolve, reject) => {
+    tx.oncomplete = resolve;
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+/**
+ * 导出 UTF-8 BOM CSV 表格（Excel / Apple Numbers 直接打开无乱码）
+ */
+export async function exportCSVText() {
+  const data = await getAllData();
+  const todayStr = getTodayStr();
+  const escCell = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+  const headers = [
+    '物品名称', '分类', '存放位置', '状态', '价格类型', '原价(元)', '转卖回血(元)', '净成本(元)',
+    '购买时间', '持有天数', '计量方式', '累计用量', '剩余量', '保质期至', '日均成本(元/天)', '单次/每小时成本', '备注'
+  ];
+  const ptMap = { exact: '精确', estimate: '估算', unknown: '忘价', gift: '赠品' };
+  const modeMap = { count: '按次/余量', duration: '按时长', days: '按天自动' };
+
+  const rows = [headers.map(escCell).join(',')];
+  for (const item of data.items) {
+    const m = computeItemMetrics(item, data.logs, todayStr);
+    const usageStr = item.mode === 'duration'
+      ? `${(m.totalAmount / 60).toFixed(2)} 小时`
+      : item.mode === 'count'
+        ? `${formatNum(m.totalAmount)} ${m.unitLabel}`
+        : `${m.holdingDays ?? '-'} 天`;
+    const remainStr = m.consumable
+      ? `${formatNum(m.consumable.remaining)} / ${formatNum(m.consumable.totalQuantity)} ${m.unitLabel}`
+      : '';
+    const unitCostStr = m.unitCost !== null ? `${m.unitCost.toFixed(2)} 元/${m.unitLabel}` : '';
+
+    rows.push([
+      item.name,
+      item.category || '其他',
+      item.location || '',
+      m.activity.label,
+      ptMap[m.priceType] || '精确',
+      m.price ?? '',
+      m.resalePrice || 0,
+      m.netCost ?? '',
+      m.dateDisplayText,
+      m.holdingDays ?? '',
+      modeMap[item.mode] || item.mode,
+      usageStr,
+      remainStr,
+      m.expiry?.date || '',
+      m.dailyCost !== null ? m.dailyCost.toFixed(2) : '',
+      unitCostStr,
+      item.note || ''
+    ].map(escCell).join(','));
+  }
+  return '\uFEFF' + rows.join('\r\n');
 }
 
 export async function saveItem(item) {
@@ -145,9 +217,10 @@ export async function exportBackupJSON() {
   const data = await getAllData();
   return JSON.stringify({
     app: 'item-cost-pwa',
-    version: 1,
+    version: 3,
     exportedAt: new Date().toISOString(),
     categories: data.categories,
+    customEmojis: data.customEmojis,
     items: data.items,
     logs: data.logs
   }, null, 2);
@@ -179,6 +252,9 @@ export async function importBackupJSON(jsonText, mode = 'replace') {
     }
     if (Array.isArray(parsed.categories) && parsed.categories.length > 0) {
       metaStore.put({ key: 'categories', value: parsed.categories });
+    }
+    if (Array.isArray(parsed.customEmojis)) {
+      metaStore.put({ key: 'customEmojis', value: parsed.customEmojis });
     }
   });
   return { items: parsed.items.length, logs: parsed.logs.length };
@@ -259,6 +335,7 @@ export async function seedSampleData() {
       expiryDate: daysOffset(18),
       paoMonths: 0,
       category: '药品',
+      location: '客厅药箱第一层',
       emoji: '💊',
       photo: '',
       targetCost: 0,
@@ -328,7 +405,8 @@ export async function seedSampleData() {
       totalQuantity: 0,
       defaultStep: 1,
       initialUsage: 35,
-      category: '服饰',
+      category: '衣服',
+      location: '卧室衣柜左侧',
       emoji: '🧥',
       photo: '',
       targetCost: 25,
@@ -368,7 +446,8 @@ export async function seedSampleData() {
       datePrecision: 'exact',
       mode: 'count',
       unit: '次',
-      category: '运动',
+      category: '鞋子',
+      location: '玄关鞋柜',
       emoji: '👟',
       photo: '',
       targetCost: 15,

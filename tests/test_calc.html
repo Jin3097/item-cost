@@ -107,11 +107,12 @@
     const mNoPrice = computeItemMetrics(noPrice, [], '2026-03-20');
     assert('赠品净成本 0、忘价净成本 null', mGift.netCost === 0 && mGift.isLegacy === true && mNoPrice.netCost === null && mNoPrice.dailyCost === null);
 
-    // 7. 全局统计与「仅看精准记录」开关
+    // 7. 全局统计与「仅看精准记录」开关 & 活跃度分布
     const allStats = computeGlobalStats([med, coat, mystery, gift, noPrice], [...medLogs, ...coatLogs], '2026-03-20', { exactOnly: false });
     const exactStats = computeGlobalStats([med, coat, mystery, gift, noPrice], [...medLogs, ...coatLogs], '2026-03-20', { exactOnly: true });
     assert('全局精准开关排除旧物/忘日期/赠品/忘价，只留 med 1 件', exactStats.totalCount === 1 && allStats.totalCount === 5);
     assert('全局预警统计准确识别 1 临期、1+ 闲置', allStats.expiryAlertCount === 1 && allStats.idleCount >= 1);
+    assert('状态分布 activityDist 总和等于物品总数', Object.values(allStats.activityDist).reduce((a, b) => a + b, 0) === allStats.totalCount);
 
     // 8. 日历与格式化
     const cal = buildMonthCalendar(shoeLogs, 2026, 1);

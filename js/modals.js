@@ -1,4 +1,4 @@
-// Bottom Sheet 弹窗组件集合（支持消耗品余量、保质期/PAO、3档日期、4档价格、历史基数）
+// Bottom Sheet 弹窗组件集合（v3.0：全站等高对齐、苹果 Emoji 导入+常用库、存放位置、触摸拖拽分类排序）
 import { icon } from './icons.js';
 import { getTodayStr, formatMoney, formatNum, diffDays } from './calc.js';
 import { compressImageFile } from './db.js';
@@ -12,8 +12,28 @@ export function esc(str) {
     .replace(/'/g, '&#39;');
 }
 
-const EMOJI_PRESETS = ['📦', '💊', '🧴', '📱', '💻', '🎧', '⌚', '📷', '👟', '👕', '🧥', '👜', '💄', '🏋️', '🚲', '🎮', '📚', '☕', '🛋️', '🎫'];
+const EMOJI_PRESETS = [
+  '📦', '👕', '👖', '🧥', '👗', '👟', '🥾', '👜',
+  '🧢', '👓', '⌚', '📱', '💻', '🎧', '📷', '🎮',
+  '💊', '🧴', '💄', '🪥', '🏋️', '🚲', '📚', '☕',
+  '🛋️', '🪴', '🎫', '🎁'
+];
 const UNIT_PRESETS = ['次', '穿', '粒', '片', '张', '袋', '瓶', 'ml'];
+
+/**
+ * 提取用户从苹果 Emoji 键盘输入的最后一个完整字素（兼容肤色/复合 Emoji）
+ */
+function extractLastGrapheme(str) {
+  const trimmed = String(str || '').trim();
+  if (!trimmed) return '';
+  if (typeof Intl !== 'undefined' && Intl.Segmenter) {
+    const seg = new Intl.Segmenter('zh', { granularity: 'grapheme' });
+    const parts = Array.from(seg.segment(trimmed), (s) => s.segment);
+    return parts[parts.length - 1] || '';
+  }
+  const arr = Array.from(trimmed);
+  return arr[arr.length - 1] || '';
+}
 
 const modalRoot = () => document.getElementById('modal-root');
 
@@ -48,16 +68,17 @@ function mountSheet(title, bodyHtml, onMount) {
 /**
  * 新建 / 编辑物品弹窗
  */
-export function openItemFormModal({ item = null, categories = [], onSave }) {
+export function openItemFormModal({ item = null, categories = [], customEmojis = [], onSave, onSaveCustomEmojis }) {
   const isEdit = Boolean(item);
   const today = getTodayStr();
   const thisYear = new Date().getFullYear();
 
   let selectedEmoji = item?.emoji || '📦';
+  let myEmojis = [...customEmojis];
   let photoDataUrl = item?.photo || '';
   let currentMode = item?.mode || 'count';
-  let priceType = item?.priceType || 'exact'; // exact | estimate | unknown | gift
-  let datePrecision = item?.datePrecision || 'exact'; // exact | month | year | unknown
+  let priceType = item?.priceType || 'exact';
+  let datePrecision = item?.datePrecision || 'exact';
 
   const initFuzzyYear = datePrecision === 'year'
     ? (item?.fuzzyDate || String(thisYear - 1))
@@ -65,8 +86,7 @@ export function openItemFormModal({ item = null, categories = [], onSave }) {
   const initFuzzyMonth = datePrecision === 'month'
     ? (item?.fuzzyDate || today.slice(0, 7))
     : today.slice(0, 7);
-  const initFuzzySub = datePrecision === 'year' ? 'year' : 'month';
-  let fuzzySubMode = initFuzzySub;
+  let fuzzySubMode = datePrecision === 'year' ? 'year' : 'month';
 
   const initHistHours = item?.mode === 'duration' && item?.initialUsage
     ? Number((item.initialUsage / 60).toFixed(1))
@@ -75,22 +95,29 @@ export function openItemFormModal({ item = null, categories = [], onSave }) {
     ? item.initialUsage
     : '';
 
-  const catOptions = categories.map((c) =>
-    `<option value="${esc(c)}" ${(item?.category || categories[0]) === c ? 'selected' : ''}>${esc(c)}</option>`
+  const catList = item?.category && !categories.includes(item.category)
+    ? [...categories, item.category]
+    : categories;
+  const catOptions = catList.map((c) =>
+    `<option value="${esc(c)}" ${(item?.category || catList[0]) === c ? 'selected' : ''}>${esc(c)}</option>`
   ).join('');
 
   const body = `
     <form class="form-stack" id="item-form">
-      <div class="form-row-2">
-        <div class="field" style="grid-column:span 2;">
-          <label>物品名称 *</label>
-          <input name="name" type="text" required maxlength="40" placeholder="例如：维生素D3、补水面膜、降噪耳机" value="${esc(item?.name || '')}" />
-        </div>
+      <div class="field">
+        <label>物品名称 *</label>
+        <input name="name" type="text" required maxlength="40" placeholder="例如：维生素D3、直筒牛仔裤、降噪耳机" value="${esc(item?.name || '')}" />
       </div>
 
-      <div class="field">
-        <label>分类</label>
-        <select name="category">${catOptions}</select>
+      <div class="form-row-2">
+        <div class="field">
+          <label>小分类</label>
+          <select name="category">${catOptions}</select>
+        </div>
+        <div class="field">
+          <label>存放位置 (选填)</label>
+          <input name="location" type="text" maxlength="24" placeholder="衣柜 / 药箱 / 抽屉" value="${esc(item?.location || '')}" />
+        </div>
       </div>
 
       <div class="form-section-box">
@@ -127,7 +154,7 @@ export function openItemFormModal({ item = null, categories = [], onSave }) {
           </div>
           <div class="form-row-2">
             <div class="field">
-              <label>总份量/数量（选填）</label>
+              <label>总数量 (选填)</label>
               <input name="totalQuantity" type="number" step="any" min="0" placeholder="如 60 粒 / 20 张" value="${item?.totalQuantity ? esc(item.totalQuantity) : ''}" />
             </div>
             <div class="field">
@@ -140,11 +167,11 @@ export function openItemFormModal({ item = null, categories = [], onSave }) {
 
         <div class="form-row-2">
           <div class="field" id="initial-usage-wrap">
-            <label id="initial-usage-label">建档前已用（选填）</label>
+            <label id="initial-usage-label">建档前已用 (选填)</label>
             <input name="initialUsage" type="number" step="any" min="0" placeholder="旧物可填约数" value="${esc(currentMode === 'duration' ? initHistHours : initHistCount)}" />
           </div>
           <div class="field" id="target-cost-wrap">
-            <label id="target-label">回本目标单价（选填）</label>
+            <label id="target-label">目标单价 (选填)</label>
             <input name="targetCost" type="number" step="0.1" min="0" placeholder="如 10" value="${item?.targetCost ? esc(item.targetCost) : ''}" />
           </div>
         </div>
@@ -164,7 +191,7 @@ export function openItemFormModal({ item = null, categories = [], onSave }) {
             <input name="purchaseDate" type="date" value="${esc(item?.purchaseDate || today)}" />
           </div>
           <div class="field">
-            <label>启用/开封日（选填）</label>
+            <label>启用日期 (选填)</label>
             <input name="startDate" type="date" value="${esc(item?.startDate || '')}" />
           </div>
         </div>
@@ -188,19 +215,19 @@ export function openItemFormModal({ item = null, categories = [], onSave }) {
         <span class="field-hint" id="date-unknown-hint" style="display:none;">不强算持有日均、不拉偏全局统计，卡片自动突出单次/每小时成本。</span>
       </div>
 
-      <div class="form-section-box">
-        <div class="form-section-title">保质期 / 有效期提醒（选填，适合药品/面膜/护肤品）</div>
+      <div class="form-section-box" id="expiry-section-box">
+        <div class="form-section-title">保质期 / 有效期提醒（选填）</div>
         <div class="form-row-2">
           <div class="field">
-            <label>保质期至（具体日期）</label>
+            <label>到期日期</label>
             <input name="expiryDate" type="date" value="${esc(item?.expiryDate || '')}" />
           </div>
           <div class="field">
-            <label>开封后保质月数 (PAO)</label>
+            <label>开封保质 (月)</label>
             <input name="paoMonths" type="number" min="0" max="120" step="1" placeholder="如 6 或 12" value="${item?.paoMonths ? esc(item.paoMonths) : ''}" />
           </div>
         </div>
-        <span class="field-hint">两者都填时自动取较早日期；到期前 30 天内橙标提醒「注意保质期」。</span>
+        <span class="field-hint">两项都填时取较早日期；到期前 30 天内橙标提醒「注意保质期」。</span>
       </div>
 
       <div class="field">
@@ -215,8 +242,17 @@ export function openItemFormModal({ item = null, categories = [], onSave }) {
         </div>
       </div>
 
-      <div class="field">
-        <label>或选一个图标</label>
+      <div class="form-section-box">
+        <div class="form-section-title">选择或自由导入图标（支持苹果 Emoji 键盘）</div>
+        <div class="emoji-custom-row">
+          <div class="emoji-preview-box" id="emoji-preview-box">${esc(selectedEmoji)}</div>
+          <div class="field" style="flex:1;">
+            <input type="text" id="custom-emoji-input" placeholder="点此用系统 Emoji 键盘输入图标" autocomplete="off" />
+          </div>
+          <button type="button" id="save-custom-emoji-btn" class="btn-quick solid" style="height:42px;border-radius:12px;padding:0 12px;white-space:nowrap;">存常用</button>
+        </div>
+        <div id="my-emojis-wrap"></div>
+        <div class="emoji-section-label">常用预设</div>
         <div class="emoji-picker" id="emoji-picker">
           ${EMOJI_PRESETS.map((em) => `<button type="button" class="emoji-opt ${em === selectedEmoji ? 'active' : ''}" data-emoji="${em}">${em}</button>`).join('')}
         </div>
@@ -224,7 +260,7 @@ export function openItemFormModal({ item = null, categories = [], onSave }) {
 
       <div class="field">
         <label>备注（选填）</label>
-        <textarea name="note" rows="2" maxlength="160" placeholder="服用说明、存放位置或使用心得…">${esc(item?.note || '')}</textarea>
+        <textarea name="note" rows="2" maxlength="160" placeholder="服用说明、尺码型号或使用心得…">${esc(item?.note || '')}</textarea>
       </div>
 
       <button type="submit" class="btn-primary full-width">${isEdit ? '保存修改' : '添加到我的物品'}</button>
@@ -247,6 +283,80 @@ export function openItemFormModal({ item = null, categories = [], onSave }) {
     const dateUnknownHint = sheet.querySelector('#date-unknown-hint');
     const fuzzyMonthField = sheet.querySelector('#fuzzy-month-field');
     const fuzzyYearField = sheet.querySelector('#fuzzy-year-field');
+
+    const emojiPreview = sheet.querySelector('#emoji-preview-box');
+    const customEmojiInput = sheet.querySelector('#custom-emoji-input');
+    const myEmojisWrap = sheet.querySelector('#my-emojis-wrap');
+
+    const refreshEmojiSelection = () => {
+      emojiPreview.textContent = selectedEmoji;
+      sheet.querySelectorAll('.emoji-opt[data-emoji]').forEach((el) => {
+        el.classList.toggle('active', el.dataset.emoji === selectedEmoji);
+      });
+    };
+
+    const renderMyEmojis = () => {
+      if (myEmojis.length === 0) {
+        myEmojisWrap.innerHTML = '';
+        return;
+      }
+      myEmojisWrap.innerHTML = `
+        <div class="emoji-section-label">我的常用图标</div>
+        <div class="emoji-picker">
+          ${myEmojis.map((em) => `
+            <span class="emoji-opt-wrap">
+              <button type="button" class="emoji-opt ${em === selectedEmoji ? 'active' : ''}" data-emoji="${esc(em)}">${esc(em)}</button>
+              <button type="button" class="emoji-del-mini" data-del-emoji="${esc(em)}" aria-label="移除">×</button>
+            </span>
+          `).join('')}
+        </div>
+      `;
+    };
+    renderMyEmojis();
+
+    customEmojiInput.addEventListener('input', () => {
+      const g = extractLastGrapheme(customEmojiInput.value);
+      if (g) {
+        selectedEmoji = g;
+        refreshEmojiSelection();
+      }
+    });
+
+    sheet.querySelector('#save-custom-emoji-btn').addEventListener('click', async () => {
+      const g = extractLastGrapheme(customEmojiInput.value) || selectedEmoji;
+      if (!g) return;
+      selectedEmoji = g;
+      if (!myEmojis.includes(g)) {
+        myEmojis = [g, ...myEmojis].slice(0, 24);
+        if (onSaveCustomEmojis) await onSaveCustomEmojis(myEmojis);
+      }
+      customEmojiInput.value = '';
+      renderMyEmojis();
+      refreshEmojiSelection();
+    });
+
+    myEmojisWrap.addEventListener('click', async (e) => {
+      const delBtn = e.target.closest('[data-del-emoji]');
+      if (delBtn) {
+        myEmojis = myEmojis.filter((em) => em !== delBtn.dataset.delEmoji);
+        if (onSaveCustomEmojis) await onSaveCustomEmojis(myEmojis);
+        renderMyEmojis();
+        refreshEmojiSelection();
+        return;
+      }
+      const btn = e.target.closest('[data-emoji]');
+      if (btn) {
+        selectedEmoji = btn.dataset.emoji;
+        refreshEmojiSelection();
+      }
+    });
+
+    sheet.querySelector('#emoji-picker').addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-emoji]');
+      if (!btn) return;
+      selectedEmoji = btn.dataset.emoji;
+      refreshEmojiSelection();
+    });
 
     const updatePriceUI = () => {
       sheet.querySelectorAll('#price-type-seg .segmented-btn').forEach((b) => {
@@ -274,22 +384,22 @@ export function openItemFormModal({ item = null, categories = [], onSave }) {
         btn.classList.toggle('active', btn.dataset.mode === currentMode);
       });
       if (currentMode === 'count') {
-        modeHintEl.textContent = '适合药品(粒/片)、面膜(张)、衣服、跑鞋等；填总量可自动追踪余量。';
+        modeHintEl.textContent = '适合药品(粒/片)、面膜(张)、衣服、裤子等；填总量自动算余量。';
         countExtraWrap.style.display = '';
         initialWrap.style.display = '';
-        initialLabel.textContent = '建档前已用数量（选填）';
-        targetLabel.textContent = '回本目标单价 (选填)';
+        initialLabel.textContent = '建档前已用 (选填)';
+        targetLabel.textContent = '目标单价 (选填)';
       } else if (currentMode === 'duration') {
         modeHintEl.textContent = '适合耳机、游戏机、健身卡等，支持快捷录时长和实时计时。';
         countExtraWrap.style.display = 'none';
         initialWrap.style.display = '';
-        initialLabel.textContent = '建档前已用小时（选填）';
-        targetLabel.textContent = '目标每小时成本 (选填)';
+        initialLabel.textContent = '建档前小时 (选填)';
+        targetLabel.textContent = '目标时薪价 (选填)';
       } else {
         modeHintEl.textContent = '适合手机、床垫、会员年卡等，无需打卡自动按天计算。';
         countExtraWrap.style.display = 'none';
         initialWrap.style.display = 'none';
-        targetLabel.textContent = '目标日均成本 (选填)';
+        targetLabel.textContent = '目标日均 (选填)';
       }
     };
 
@@ -348,13 +458,6 @@ export function openItemFormModal({ item = null, categories = [], onSave }) {
       fuzzySubMode = btn.dataset.fsub;
       datePrecision = fuzzySubMode;
       updateDateUI();
-    });
-
-    sheet.querySelector('#emoji-picker').addEventListener('click', (e) => {
-      const btn = e.target.closest('[data-emoji]');
-      if (!btn) return;
-      selectedEmoji = btn.dataset.emoji;
-      sheet.querySelectorAll('.emoji-opt').forEach((el) => el.classList.toggle('active', el === btn));
     });
 
     const photoInput = sheet.querySelector('#photo-input');
@@ -424,12 +527,16 @@ export function openItemFormModal({ item = null, categories = [], onSave }) {
         ? (Number(fd.get('defaultStep')) > 0 ? Number(fd.get('defaultStep')) : 1)
         : 1;
 
+      const typedEmoji = extractLastGrapheme(customEmojiInput.value);
+      const finalEmoji = typedEmoji || selectedEmoji || '📦';
+
       const payload = {
         ...(item || {}),
         name,
         price,
         priceType,
         category: String(fd.get('category') || '其他'),
+        location: String(fd.get('location') || '').trim(),
         mode: currentMode,
         unit: currentMode === 'count' ? (String(fd.get('unit') || '').trim() || '次') : (currentMode === 'duration' ? '小时' : '天'),
         totalQuantity,
@@ -442,7 +549,7 @@ export function openItemFormModal({ item = null, categories = [], onSave }) {
         fuzzyDate,
         expiryDate: String(fd.get('expiryDate') || '').trim(),
         paoMonths: Math.max(0, Math.round(Number(fd.get('paoMonths')) || 0)),
-        emoji: selectedEmoji,
+        emoji: finalEmoji,
         photo: photoDataUrl,
         note: String(fd.get('note') || '').trim(),
         status: item?.status || 'active',
@@ -685,52 +792,168 @@ export function openFinishModal({ item, metrics, onSave }) {
 }
 
 /**
- * 分类管理弹窗
+ * 分类拖拽排序与管理弹窗（支持 iPhone 触摸拖动 + 鼠标拖动 + ↑↓微调 + 改名同步）
  */
-export function openCategoriesModal({ categories, onSave }) {
+export function openCategoriesModal({ categories, itemCounts = {}, onSave, onRename }) {
   let list = [...categories];
+  const counts = { ...itemCounts };
+  const renamePairs = []; // [{ from, to }]
 
-  const renderBody = () => `
-    <div class="form-stack">
+  const renderInner = () => `
+    <div class="form-stack" id="cat-manager-root">
       <div style="display:flex;gap:8px;">
-        <input id="new-cat-input" type="text" maxlength="10" placeholder="输入新分类名，如：宠物、母婴" style="flex:1;background:var(--bg-secondary);border:none;border-radius:12px;padding:10px 12px;outline:none;" />
-        <button type="button" id="add-cat-btn" class="btn-primary" style="padding:10px 16px;">添加</button>
+        <input id="new-cat-input" type="text" maxlength="10" placeholder="输入新小分类，如：裤子、鞋子、帽子" style="flex:1;height:42px;background:var(--bg-secondary);border:none;border-radius:12px;padding:0 12px;outline:none;" />
+        <button type="button" id="add-cat-btn" class="btn-primary" style="height:42px;padding:0 16px;">添加</button>
       </div>
-      <div class="preset-pills" id="cat-list-wrap">
-        ${list.map((c) => `
-          <span class="preset-pill" style="display:inline-flex;align-items:center;gap:6px;">
-            ${esc(c)}
-            ${list.length > 1 ? `<button type="button" data-del-cat="${esc(c)}" style="color:var(--text-tertiary);display:inline-flex;">${icon('close', 13)}</button>` : ''}
-          </span>
+      <div class="field-hint">按住左侧「⋮⋮」手柄上下拖动即可调整顺序（支持手机触摸），点击分类名可重命名。</div>
+      <div class="cat-sort-list" id="cat-sort-list">
+        ${list.map((c, idx) => `
+          <div class="cat-sort-item" data-idx="${idx}" data-cat="${esc(c)}">
+            <span class="cat-drag-handle" data-drag-handle="1" aria-label="拖动排序">${icon('grip', 18)}</span>
+            <button type="button" class="cat-name-btn" data-rename-idx="${idx}">
+              <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(c)}</span>
+              <span class="badge badge-gray">${counts[c] || 0} 件</span>
+            </button>
+            <div style="display:flex;align-items:center;gap:4px;">
+              <button type="button" class="btn-quick neutral" style="padding:4px 7px;font-size:12px;" data-move-up="${idx}" ${idx === 0 ? 'disabled style="opacity:0.35;padding:4px 7px;font-size:12px;"' : ''}>↑</button>
+              <button type="button" class="btn-quick neutral" style="padding:4px 7px;font-size:12px;" data-move-down="${idx}" ${idx === list.length - 1 ? 'disabled style="opacity:0.35;padding:4px 7px;font-size:12px;"' : ''}>↓</button>
+              ${list.length > 1 ? `<button type="button" class="btn-quick danger" style="padding:4px 7px;" data-del-idx="${idx}" aria-label="删除">${icon('close', 13)}</button>` : ''}
+            </div>
+          </div>
         `).join('')}
       </div>
-      <button type="button" id="save-cats-btn" class="btn-primary full-width">保存分类</button>
+      <button type="button" id="save-cats-btn" class="btn-primary full-width">保存顺序与分类</button>
     </div>
   `;
 
   const bind = (sheet) => {
-    sheet.querySelector('#add-cat-btn').addEventListener('click', () => {
+    const rootEl = sheet.querySelector('#cat-manager-root');
+    const listEl = sheet.querySelector('#cat-sort-list');
+
+    const rerender = () => {
+      rootEl.outerHTML = renderInner();
+      bind(sheet);
+    };
+
+    const addCat = () => {
       const input = sheet.querySelector('#new-cat-input');
       const val = input.value.trim();
-      if (!val || list.includes(val)) return;
+      if (!val) return;
+      if (list.includes(val)) {
+        alert('该分类已经存在');
+        return;
+      }
       list.push(val);
-      sheet.querySelector('.form-stack').outerHTML = renderBody();
-      bind(sheet);
+      rerender();
+    };
+
+    sheet.querySelector('#add-cat-btn').addEventListener('click', addCat);
+    sheet.querySelector('#new-cat-input').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        addCat();
+      }
     });
-    sheet.querySelector('#cat-list-wrap').addEventListener('click', (e) => {
-      const btn = e.target.closest('[data-del-cat]');
-      if (!btn) return;
-      list = list.filter((c) => c !== btn.dataset.delCat);
-      sheet.querySelector('.form-stack').outerHTML = renderBody();
-      bind(sheet);
+
+    listEl.addEventListener('click', (e) => {
+      const up = e.target.closest('[data-move-up]');
+      if (up) {
+        const i = Number(up.dataset.moveUp);
+        if (i > 0) {
+          [list[i - 1], list[i]] = [list[i], list[i - 1]];
+          rerender();
+        }
+        return;
+      }
+      const down = e.target.closest('[data-move-down]');
+      if (down) {
+        const i = Number(down.dataset.moveDown);
+        if (i < list.length - 1) {
+          [list[i + 1], list[i]] = [list[i], list[i + 1]];
+          rerender();
+        }
+        return;
+      }
+      const del = e.target.closest('[data-del-idx]');
+      if (del) {
+        const i = Number(del.dataset.delIdx);
+        list.splice(i, 1);
+        rerender();
+        return;
+      }
+      const ren = e.target.closest('[data-rename-idx]');
+      if (ren) {
+        const i = Number(ren.dataset.renameIdx);
+        const oldName = list[i];
+        const nextName = prompt(`重命名分类「${oldName}」：`, oldName);
+        if (!nextName) return;
+        const trimmed = nextName.trim();
+        if (!trimmed || trimmed === oldName) return;
+        if (list.includes(trimmed)) {
+          alert('已存在同名分类');
+          return;
+        }
+        list[i] = trimmed;
+        counts[trimmed] = counts[oldName] || 0;
+        renamePairs.push({ from: oldName, to: trimmed });
+        rerender();
+      }
     });
+
+    // Pointer Events 触摸/鼠标拖拽排序
+    let dragEl = null;
+    listEl.addEventListener('pointerdown', (e) => {
+      const handle = e.target.closest('[data-drag-handle]');
+      if (!handle) return;
+      const itemEl = handle.closest('.cat-sort-item');
+      if (!itemEl) return;
+      e.preventDefault();
+      dragEl = itemEl;
+      dragEl.classList.add('dragging');
+      handle.setPointerCapture?.(e.pointerId);
+
+      const onMove = (ev) => {
+        if (!dragEl) return;
+        const siblings = Array.from(listEl.querySelectorAll('.cat-sort-item:not(.dragging)'));
+        for (const sib of siblings) {
+          const rect = sib.getBoundingClientRect();
+          const midY = rect.top + rect.height / 2;
+          if (ev.clientY < midY) {
+            listEl.insertBefore(dragEl, sib);
+            return;
+          }
+        }
+        listEl.appendChild(dragEl);
+      };
+
+      const onEnd = () => {
+        if (!dragEl) return;
+        dragEl.classList.remove('dragging');
+        list = Array.from(listEl.querySelectorAll('.cat-sort-item')).map((el) => el.dataset.cat);
+        dragEl = null;
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onEnd);
+        window.removeEventListener('pointercancel', onEnd);
+        rerender();
+      };
+
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onEnd);
+      window.addEventListener('pointercancel', onEnd);
+    });
+
     sheet.querySelector('#save-cats-btn').addEventListener('click', async () => {
+      if (onRename && renamePairs.length > 0) {
+        for (const pair of renamePairs) {
+          await onRename(pair.from, pair.to);
+        }
+      }
       await onSave(list);
       closeModal();
     });
   };
 
-  mountSheet('管理物品分类', renderBody(), bind);
+  mountSheet('分类排序与管理', renderInner(), bind);
 }
 
 /**

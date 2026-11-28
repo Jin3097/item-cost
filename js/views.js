@@ -1,4 +1,4 @@
-// 核心页面视图渲染函数（含消耗品余量、保质期预警、5档活跃度、存量旧物归纳与精准统计开关）
+// 核心页面视图渲染函数（v3.0：分类件数角标、双列紧凑网格、SVG环形占比图、状态分布条、存放位置、CSV与版本号）
 import { icon } from './icons.js';
 import {
   computeItemMetrics,
@@ -12,6 +12,10 @@ import {
 } from './calc.js';
 import { esc } from './modals.js';
 
+export const APP_VERSION = 'v3.0';
+
+const DONUT_COLORS = ['#007AFF', '#34C759', '#FF9500', '#AF52DE', '#FF3B30', '#5AC8FA', '#FF2D55', '#8E8E93'];
+
 function renderAvatar(item, cls = 'item-avatar') {
   if (item.photo) {
     return `<div class="${cls}"><img src="${esc(item.photo)}" alt="${esc(item.name)}" loading="lazy" /></div>`;
@@ -19,43 +23,23 @@ function renderAvatar(item, cls = 'item-avatar') {
   return `<div class="${cls}">${esc(item.emoji || '📦')}</div>`;
 }
 
-function renderStatusBadges(metrics) {
+function renderStatusBadges(metrics, compact = false) {
   const list = [];
-  // 1. 活跃度 / 已退役主状态
-  list.push(`<span class="badge ${metrics.activity.badgeCls}">${esc(metrics.activity.label)}</span>`);
-  // 2. 保质期预警（独立叠加，互不掩盖）
+  list.push(`<span class="badge ${metrics.activity.badgeCls}">${esc(compact ? metrics.activity.shortLabel : metrics.activity.label)}</span>`);
   if (metrics.hasExpiryAlert && metrics.expiry) {
-    list.push(`<span class="badge ${metrics.expiry.badgeCls}">${esc(metrics.expiry.label)}</span>`);
+    list.push(`<span class="badge ${metrics.expiry.badgeCls}">${esc(compact ? (metrics.expiry.status === 'expired' ? '已过期' : `剩${metrics.expiry.daysLeft}天`) : metrics.expiry.label)}</span>`);
   }
-  // 3. 赠品 / 存量旧物角标
-  if (metrics.priceType === 'gift') {
-    list.push('<span class="badge badge-green">赠品</span>');
-  } else if (metrics.isLegacy) {
-    list.push('<span class="badge badge-gray">旧物/估算</span>');
+  if (!compact) {
+    if (metrics.priceType === 'gift') {
+      list.push('<span class="badge badge-green">赠品</span>');
+    } else if (metrics.isLegacy) {
+      list.push('<span class="badge badge-gray">旧物/估算</span>');
+    }
   }
   return `<div class="badge-row">${list.join('')}</div>`;
 }
 
-/**
- * 物品列表卡片
- */
-function renderItemCard(item, metrics, activeTimer) {
-  const isTiming = activeTimer && activeTimer.itemId === item.id;
-
-  // 价格与持有副标题
-  const priceText = metrics.priceType === 'gift'
-    ? '赠品 ¥0'
-    : !metrics.hasKnownPrice
-      ? '价格未知'
-      : `${formatMoney(metrics.price, metrics.isPriceEstimate)}${metrics.resalePrice > 0 ? ` → 净 ${formatMoney(metrics.netCost)}` : ''}`;
-
-  const holdingText = metrics.datePrecision === 'unknown'
-    ? '购买日期未知'
-    : metrics.notStarted
-      ? `${esc(metrics.effectiveStart)} 启用`
-      : `持有 ${metrics.holdingDays} 天${metrics.isDateEstimate ? '（估）' : ''}`;
-
-  // 右侧主成本 & 辅助成本智能切换
+function getCostDisplay(item, metrics) {
   let mainCostHtml = '';
   let subCostText = '';
 
@@ -77,29 +61,48 @@ function renderItemCard(item, metrics, activeTimer) {
     mainCostHtml = `<div class="cost-big ${metrics.tone}">${formatMoney(metrics.dailyCost, metrics.isDailyEstimate)}<span class="cost-unit">/天</span></div>`;
     if (item.mode === 'count') {
       subCostText = metrics.unitCost !== null
-        ? `${formatMoney(metrics.unitCost, metrics.isUnitEstimate)} / ${esc(metrics.unitLabel)}`
+        ? `${formatMoney(metrics.unitCost, metrics.isUnitEstimate)}/${esc(metrics.unitLabel)}`
         : (metrics.consumable?.baseUnitPrice != null ? `基准 ${formatMoney(metrics.consumable.baseUnitPrice)}/${esc(metrics.unitLabel)}` : '暂无使用');
     } else if (item.mode === 'duration') {
       subCostText = metrics.unitCost !== null
-        ? `${formatMoney(metrics.unitCost, metrics.isUnitEstimate)} / 小时`
+        ? `${formatMoney(metrics.unitCost, metrics.isUnitEstimate)}/时`
         : '暂无时长';
     } else {
       subCostText = `净 ${formatMoney(metrics.netCost, metrics.isPriceEstimate)}`;
     }
   } else {
-    // 忘记购买日期：自动把单次/每小时成本提上主位
     if (item.mode === 'count' || item.mode === 'duration') {
       mainCostHtml = metrics.unitCost !== null
         ? `<div class="cost-big ${metrics.tone}">${formatMoney(metrics.unitCost, metrics.isUnitEstimate)}<span class="cost-unit">/${esc(metrics.unitLabel)}</span></div>`
         : `<div class="cost-big normal" style="font-size:15px;">待使用</div>`;
-      subCostText = '日期未知 · 按使用算';
+      subCostText = '日期未知';
     } else {
       mainCostHtml = `<div class="cost-big normal">${formatMoney(metrics.netCost, metrics.isPriceEstimate)}</div>`;
       subCostText = '日期未知';
     }
   }
+  return { mainCostHtml, subCostText };
+}
 
-  // 底部累计摘要
+/**
+ * 列表视图物品卡片
+ */
+function renderItemCard(item, metrics, activeTimer) {
+  const isTiming = activeTimer && activeTimer.itemId === item.id;
+  const { mainCostHtml, subCostText } = getCostDisplay(item, metrics);
+
+  const priceText = metrics.priceType === 'gift'
+    ? '赠品 ¥0'
+    : !metrics.hasKnownPrice
+      ? '价格未知'
+      : `${formatMoney(metrics.price, metrics.isPriceEstimate)}${metrics.resalePrice > 0 ? ` → 净 ${formatMoney(metrics.netCost)}` : ''}`;
+
+  const holdingText = metrics.datePrecision === 'unknown'
+    ? '日期未知'
+    : metrics.notStarted
+      ? `${esc(metrics.effectiveStart)} 启用`
+      : `持有 ${metrics.holdingDays} 天${metrics.isDateEstimate ? '（估）' : ''}`;
+
   let usageText = '';
   if (metrics.consumable) {
     usageText = `已用 ${formatNum(metrics.totalAmount)} / ${formatNum(metrics.consumable.totalQuantity)} ${esc(metrics.unitLabel)}`;
@@ -111,7 +114,6 @@ function renderItemCard(item, metrics, activeTimer) {
     usageText = metrics.datePrecision === 'unknown' ? '按天服役中' : (metrics.notStarted ? '尚未启用' : `已自动持有 ${metrics.holdingDays} 天`);
   }
 
-  // 底部快捷按钮
   let footerActions = '';
   if (item.status === 'active') {
     if (item.mode === 'count') {
@@ -140,15 +142,12 @@ function renderItemCard(item, metrics, activeTimer) {
         }
       `;
     } else {
-      footerActions = `
-        <button type="button" class="btn-quick neutral" data-action="open-finish" data-id="${esc(item.id)}">标记退役</button>
-      `;
+      footerActions = `<button type="button" class="btn-quick neutral" data-action="open-finish" data-id="${esc(item.id)}">标记退役</button>`;
     }
   } else {
     footerActions = `<span class="badge badge-gray">退役于 ${esc(metrics.effectiveEnd)}</span>`;
   }
 
-  // 消耗品余量进度条（优先展示）或回本进度条
   let barHtml = '';
   if (metrics.consumable) {
     const c = metrics.consumable;
@@ -193,6 +192,7 @@ function renderItemCard(item, metrics, activeTimer) {
           <div class="item-sub">
             <span>${priceText}</span>
             <span>${holdingText}</span>
+            ${item.location ? `<span>📍${esc(item.location)}</span>` : ''}
           </div>
           ${renderStatusBadges(metrics)}
         </div>
@@ -213,17 +213,79 @@ function renderItemCard(item, metrics, activeTimer) {
 }
 
 /**
- * 首页：物品列表页
+ * 双列紧凑网格卡片（借鉴记宝盒，一屏看更多）
+ */
+function renderGridCard(item, metrics, activeTimer) {
+  const isTiming = activeTimer && activeTimer.itemId === item.id;
+  const { mainCostHtml, subCostText } = getCostDisplay(item, metrics);
+
+  let quickBtn = '';
+  if (item.status === 'active') {
+    if (item.mode === 'count') {
+      if (metrics.consumable?.isDepleted) {
+        quickBtn = `<button type="button" class="btn-quick green" style="padding:4px 9px;font-size:12px;" data-action="open-finish" data-id="${esc(item.id)}">去退役</button>`;
+      } else {
+        quickBtn = `<button type="button" class="btn-quick solid" style="padding:4px 9px;font-size:12px;" data-action="quick-plus" data-id="${esc(item.id)}">${metrics.consumable ? '-' : '+'}${formatNum(metrics.defaultStep)}${esc(metrics.unitLabel)}</button>`;
+      }
+    } else if (item.mode === 'duration') {
+      quickBtn = isTiming
+        ? `<button type="button" class="btn-quick danger" style="padding:4px 9px;font-size:12px;" data-action="stop-timer" data-id="${esc(item.id)}">结束</button>`
+        : `<button type="button" class="btn-quick solid" style="padding:4px 9px;font-size:12px;" data-action="start-timer" data-id="${esc(item.id)}">计时</button>`;
+    } else {
+      quickBtn = `<span style="font-size:11px;color:var(--text-tertiary);">${metrics.holdingDays !== null ? `${metrics.holdingDays}天` : '服役中'}</span>`;
+    }
+  } else {
+    quickBtn = `<span style="font-size:11px;color:var(--text-tertiary);">已退役</span>`;
+  }
+
+  return `
+    <article class="grid-card">
+      <div style="display:flex;flex-direction:column;gap:7px;">
+        <div class="grid-card-top" data-action="open-detail" data-id="${esc(item.id)}">
+          ${renderAvatar(item, 'grid-avatar')}
+          <span class="badge badge-gray">${esc(item.category || '其他')}</span>
+        </div>
+        <div class="grid-name" data-action="open-detail" data-id="${esc(item.id)}">${esc(item.name)}</div>
+        ${renderStatusBadges(metrics, true)}
+        ${metrics.consumable ? `
+          <div class="goal-bar-track" style="height:4px;">
+            <div class="stock-bar-fill ${metrics.consumable.isDepleted ? 'empty' : (metrics.consumable.isLowStock ? 'low' : '')}" style="width:${metrics.consumable.remainPct}%"></div>
+          </div>
+          <div style="font-size:11px;color:var(--text-tertiary);">剩 ${formatNum(metrics.consumable.remaining)}/${formatNum(metrics.consumable.totalQuantity)} ${esc(metrics.unitLabel)}</div>
+        ` : ''}
+      </div>
+
+      <div class="grid-footer">
+        <div data-action="open-detail" data-id="${esc(item.id)}" style="cursor:pointer;min-width:0;">
+          <div style="transform:scale(0.88);transform-origin:left center;">${mainCostHtml}</div>
+          <div style="font-size:11px;color:var(--text-tertiary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${subCostText}</div>
+        </div>
+        ${quickBtn}
+      </div>
+    </article>
+  `;
+}
+
+/**
+ * 首页：物品列表 / 网格页
  */
 export function renderItemsPage(state) {
-  const { items, logs, categories, filterStatus, filterTag, filterCategory, searchQuery, sortBy, activeTimer } = state;
+  const { items, logs, categories, filterStatus, filterTag, filterCategory, searchQuery, sortBy, viewMode, activeTimer } = state;
   const stats = computeGlobalStats(items, logs);
   const todayStr = getTodayStr();
   const timerItem = activeTimer ? items.find((i) => i.id === activeTimer.itemId) : null;
 
-  let list = items
-    .map((item) => ({ item, metrics: computeItemMetrics(item, logs, todayStr) }))
-    .filter(({ item }) => (filterStatus === 'active' ? item.status === 'active' : item.status !== 'active'))
+  const enrichedAll = items.map((item) => ({ item, metrics: computeItemMetrics(item, logs, todayStr) }));
+  const statusPool = enrichedAll.filter(({ item }) => (filterStatus === 'active' ? item.status === 'active' : item.status !== 'active'));
+
+  // 统计当前状态池中每个小分类的物品件数
+  const catCountMap = {};
+  for (const { item } of statusPool) {
+    const c = item.category || '其他';
+    catCountMap[c] = (catCountMap[c] || 0) + 1;
+  }
+
+  let list = statusPool
     .filter(({ metrics }) => {
       if (filterStatus !== 'active' || filterTag === 'all') return true;
       if (filterTag === 'expiry') return metrics.hasExpiryAlert;
@@ -238,6 +300,7 @@ export function renderItemsPage(state) {
       const q = searchQuery.trim().toLowerCase();
       return (item.name || '').toLowerCase().includes(q)
         || (item.category || '').toLowerCase().includes(q)
+        || (item.location || '').toLowerCase().includes(q)
         || (item.note || '').toLowerCase().includes(q);
     });
 
@@ -250,9 +313,10 @@ export function renderItemsPage(state) {
     return (b.item.createdAt || 0) - (a.item.createdAt || 0);
   });
 
-  const usedCats = ['全部', ...categories];
+  // 合并已有物品里可能不在默认分类列表里的旧分类
+  const extraCats = Object.keys(catCountMap).filter((c) => !categories.includes(c));
+  const usedCats = ['全部', ...categories, ...extraCats];
 
-  // 顶部预警横幅（仅在存在临期/过期或吃灰物品时出现）
   let alertBannerHtml = '';
   if (stats.expiryAlertCount > 0 || stats.idleCount > 0) {
     const parts = [];
@@ -274,9 +338,14 @@ export function renderItemsPage(state) {
     <header class="top-bar">
       <div class="top-bar-row">
         <h1 class="page-title">物尽其用</h1>
-        <button type="button" class="icon-btn primary" data-action="open-add-item" aria-label="添加物品">
-          ${icon('plus', 20)}
-        </button>
+        <div style="display:flex;align-items:center;gap:8px;">
+          <button type="button" class="icon-btn" data-action="toggle-view-mode" aria-label="切换列表或双列网格" title="${viewMode === 'grid' ? '切换为列表视图' : '切换为双列网格'}">
+            ${icon(viewMode === 'grid' ? 'list' : 'grid', 18)}
+          </button>
+          <button type="button" class="icon-btn primary" data-action="open-add-item" aria-label="添加物品">
+            ${icon('plus', 20)}
+          </button>
+        </div>
       </div>
     </header>
 
@@ -319,17 +388,17 @@ export function renderItemsPage(state) {
       ${filterStatus === 'active' ? `
         <div class="chip-scroll">
           <button type="button" class="chip ${filterTag === 'all' ? 'active' : ''}" data-action="set-tag" data-val="all">全部状态</button>
-          <button type="button" class="chip ${filterTag === 'expiry' ? 'active' : ''}" data-action="set-tag" data-val="expiry">注意保质期${stats.expiryAlertCount ? ` (${stats.expiryAlertCount})` : ''}</button>
+          <button type="button" class="chip ${filterTag === 'expiry' ? 'active' : ''}" data-action="set-tag" data-val="expiry">注意保质期${stats.expiryAlertCount ? `<span class="chip-count">${stats.expiryAlertCount}</span>` : ''}</button>
           <button type="button" class="chip ${filterTag === 'frequent' ? 'active' : ''}" data-action="set-tag" data-val="frequent">经常使用</button>
-          <button type="button" class="chip ${filterTag === 'low_idle' ? 'active' : ''}" data-action="set-tag" data-val="low_idle">闲置少用${stats.lowOrIdleCount ? ` (${stats.lowOrIdleCount})` : ''}</button>
-          <button type="button" class="chip ${filterTag === 'legacy' ? 'active' : ''}" data-action="set-tag" data-val="legacy">存量旧物${stats.legacyCount ? ` (${stats.legacyCount})` : ''}</button>
+          <button type="button" class="chip ${filterTag === 'low_idle' ? 'active' : ''}" data-action="set-tag" data-val="low_idle">闲置少用${stats.lowOrIdleCount ? `<span class="chip-count">${stats.lowOrIdleCount}</span>` : ''}</button>
+          <button type="button" class="chip ${filterTag === 'legacy' ? 'active' : ''}" data-action="set-tag" data-val="legacy">存量旧物${stats.legacyCount ? `<span class="chip-count">${stats.legacyCount}</span>` : ''}</button>
         </div>
       ` : ''}
 
       <div class="toolbar-row">
         <div class="search-box">
           ${icon('search', 16)}
-          <input type="search" id="search-input" placeholder="搜索物品名称或备注…" value="${esc(searchQuery)}" />
+          <input type="search" id="search-input" placeholder="搜索名称、分类、存放位置或备注…" value="${esc(searchQuery)}" />
         </div>
         <select class="sort-select" id="sort-select" aria-label="排序方式">
           <option value="newest" ${sortBy === 'newest' ? 'selected' : ''}>最近添加</option>
@@ -341,17 +410,25 @@ export function renderItemsPage(state) {
         </select>
       </div>
 
-      <div class="chip-scroll">
-        ${usedCats.map((cat) => `
-          <button type="button" class="chip ${filterCategory === cat ? 'active' : ''}" data-action="set-category" data-val="${esc(cat)}">${esc(cat)}</button>
-        `).join('')}
+      <div class="chip-scroll" id="category-chip-bar">
+        ${usedCats.map((cat) => {
+          const cnt = cat === '全部' ? statusPool.length : (catCountMap[cat] || 0);
+          return `
+            <button type="button" class="chip ${filterCategory === cat ? 'active' : ''}" data-action="set-category" data-val="${esc(cat)}" data-cat-chip="1">
+              <span>${esc(cat)}</span><span class="chip-count">${cnt}</span>
+            </button>
+          `;
+        }).join('')}
+        <button type="button" class="chip chip-manage" data-action="manage-categories" aria-label="排序和管理分类">
+          ${icon('sliders', 13)} <span>排序</span>
+        </button>
       </div>
 
-      ${list.length > 0 ? `
-        <section class="item-list">
-          ${list.map(({ item, metrics }) => renderItemCard(item, metrics, activeTimer)).join('')}
-        </section>
-      ` : `
+      ${list.length > 0 ? (
+        viewMode === 'grid'
+          ? `<section class="item-grid">${list.map(({ item, metrics }) => renderGridCard(item, metrics, activeTimer)).join('')}</section>`
+          : `<section class="item-list">${list.map(({ item, metrics }) => renderItemCard(item, metrics, activeTimer)).join('')}</section>`
+      ) : `
         <section class="empty-state">
           <div class="empty-emoji">${items.length === 0 ? '🧾' : '🔍'}</div>
           <h3 class="empty-title">${items.length === 0 ? '还没有记录任何物品' : '没有符合条件的物品'}</h3>
@@ -367,7 +444,7 @@ export function renderItemsPage(state) {
 }
 
 /**
- * 物品详情页（多维成本 + 余量/保质期 + 月历打卡 + 使用流水 + 退役复盘）
+ * 物品详情页
  */
 export function renderDetailPage(state) {
   const item = state.items.find((i) => i.id === state.selectedItemId);
@@ -427,6 +504,7 @@ export function renderDetailPage(state) {
             ${renderStatusBadges(metrics)}
             <div class="item-sub" style="margin-top:6px;">
               <span>分类：${esc(item.category || '其他')}</span>
+              ${item.location ? `<span>📍 ${esc(item.location)}</span>` : ''}
               <span>${esc(metrics.dateDisplayText)}</span>
               ${item.datePrecision === 'exact' && item.startDate && item.startDate !== item.purchaseDate ? `<span>启用 ${esc(item.startDate)}</span>` : ''}
             </div>
@@ -588,13 +666,81 @@ export function renderDetailPage(state) {
 }
 
 /**
- * 统计看板页（带「仅看精准记录」开关）
+ * 纯 SVG 环形占比图渲染（借鉴 NestBack / Things Console，零依赖）
+ */
+function renderDonutChart(byCategory, totalNetCost) {
+  const valid = byCategory.filter((c) => c.netCost > 0);
+  if (valid.length === 0 || totalNetCost <= 0) {
+    return '<p style="margin:0;color:var(--text-tertiary);font-size:13px;">暂无金额分布数据</p>';
+  }
+
+  const r = 48;
+  const circ = 2 * Math.PI * r;
+  let offset = 0;
+
+  const slices = valid.slice(0, 7);
+  if (valid.length > 7) {
+    const rest = valid.slice(7).reduce((s, c) => s + c.netCost, 0);
+    const restCount = valid.slice(7).reduce((s, c) => s + c.count, 0);
+    slices.push({ category: '其他合并', netCost: rest, count: restCount });
+  }
+
+  const circles = slices.map((cat, idx) => {
+    const ratio = cat.netCost / totalNetCost;
+    const dash = Math.max(2, ratio * circ);
+    const color = DONUT_COLORS[idx % DONUT_COLORS.length];
+    const html = `<circle cx="63" cy="63" r="${r}" fill="none" stroke="${color}" stroke-width="16" stroke-dasharray="${dash.toFixed(2)} ${(circ - dash).toFixed(2)}" stroke-dashoffset="${(-offset).toFixed(2)}" transform="rotate(-90 63 63)" />`;
+    offset += dash;
+    return html;
+  }).join('');
+
+  const legend = slices.map((cat, idx) => {
+    const pct = Math.round((cat.netCost / totalNetCost) * 100);
+    const color = DONUT_COLORS[idx % DONUT_COLORS.length];
+    return `
+      <div class="legend-row">
+        <span style="display:inline-flex;align-items:center;gap:6px;min-width:0;">
+          <span class="legend-dot" style="background:${color};"></span>
+          <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500;">${esc(cat.category)} (${cat.count})</span>
+        </span>
+        <span style="font-variant-numeric:tabular-nums;color:var(--text-secondary);white-space:nowrap;">${formatMoney(cat.netCost)} · ${pct}%</span>
+      </div>
+    `;
+  }).join('');
+
+  return `
+    <div class="donut-wrap">
+      <div class="donut-svg-box">
+        <svg width="126" height="126" viewBox="0 0 126 126" aria-label="分类消费环形占比图">
+          <circle cx="63" cy="63" r="${r}" fill="none" stroke="var(--bg-secondary)" stroke-width="16" />
+          ${circles}
+        </svg>
+        <div class="donut-center">
+          <span style="font-size:10px;color:var(--text-tertiary);">净投入</span>
+          <span style="font-size:13px;font-weight:700;">${formatMoney(totalNetCost)}</span>
+        </div>
+      </div>
+      <div class="donut-legend">${legend}</div>
+    </div>
+  `;
+}
+
+/**
+ * 统计看板页（SVG 环形图 + 状态分布条 + 精准开关 + 排行榜）
  */
 export function renderStatsPage(state) {
   const stats = computeGlobalStats(state.items, state.logs, getTodayStr(), {
     exactOnly: state.statsExactOnly
   });
-  const maxCatCost = Math.max(1, ...stats.byCategory.map((c) => c.netCost));
+
+  const distMeta = [
+    { key: 'frequent', label: '经常使用', color: 'var(--green)' },
+    { key: 'active', label: '活跃中', color: 'var(--blue)' },
+    { key: 'low', label: '较少使用', color: 'var(--orange)' },
+    { key: 'idle', label: '闲置吃灰', color: 'var(--red)' },
+    { key: 'unstarted', label: '囤货未启', color: 'var(--purple)' },
+    { key: 'retired', label: '已退役', color: 'var(--text-tertiary)' }
+  ].filter((d) => (stats.activityDist[d.key] || 0) > 0);
 
   return `
     <header class="top-bar">
@@ -631,20 +777,26 @@ export function renderStatsPage(state) {
 
       <section class="section-card">
         <h2 class="section-title">分类净花费占比</h2>
-        ${stats.byCategory.length > 0 ? stats.byCategory.map((cat) => {
-          const pct = stats.totalNetCost > 0 ? Math.round((cat.netCost / stats.totalNetCost) * 100) : 0;
-          const barW = Math.max(4, Math.round((cat.netCost / maxCatCost) * 100));
-          return `
-            <div class="bar-row">
-              <div class="bar-row-head">
-                <span style="font-weight:600;">${esc(cat.category)} <span style="color:var(--text-tertiary);font-weight:400;">(${cat.count}件)</span></span>
-                <span>${formatMoney(cat.netCost)} <span style="color:var(--text-tertiary);">(${pct}%)</span></span>
-              </div>
-              <div class="bar-track"><div class="bar-fill" style="width:${barW}%"></div></div>
-            </div>
-          `;
-        }).join('') : `<p style="margin:0;color:var(--text-tertiary);font-size:13px;">暂无数据</p>`}
+        ${renderDonutChart(stats.byCategory, stats.totalNetCost)}
       </section>
+
+      ${distMeta.length > 0 ? `
+        <section class="section-card">
+          <h2 class="section-title">物品活跃度分布</h2>
+          <div class="dist-bar">
+            ${distMeta.map((d) => {
+              const cnt = stats.activityDist[d.key];
+              const w = Math.max(4, (cnt / Math.max(1, stats.totalCount)) * 100);
+              return `<div style="width:${w.toFixed(1)}%;background:${d.color};"></div>`;
+            }).join('')}
+          </div>
+          <div class="dist-legend">
+            ${distMeta.map((d) => `
+              <span class="dist-item"><span class="legend-dot" style="background:${d.color};"></span>${d.label} ${stats.activityDist[d.key]}件</span>
+            `).join('')}
+          </div>
+        </section>
+      ` : ''}
 
       ${stats.bestValue.length > 0 ? `
         <section class="section-card">
@@ -714,7 +866,7 @@ export function renderStatsPage(state) {
 }
 
 /**
- * 设置页
+ * 设置页（JSON 备份 / CSV 表格导出 / 分类拖拽管理 / 主题 / v3.0 刷新）
  */
 export function renderSettingsPage(state) {
   const themeLabel = state.theme === 'light' ? '始终浅色' : state.theme === 'dark' ? '始终深色' : '跟随系统';
@@ -732,8 +884,19 @@ export function renderSettingsPage(state) {
           <div class="settings-row-left">
             <span class="settings-icon" style="background:var(--blue-soft);color:var(--blue);">${icon('download', 18)}</span>
             <div>
-              <div style="font-weight:600;">导出 JSON 备份</div>
-              <div class="settings-desc">保存全部 ${state.items.length} 件物品与 ${state.logs.length} 条记录到本地文件</div>
+              <div style="font-weight:600;">导出 JSON 完整备份</div>
+              <div class="settings-desc">含全部 ${state.items.length} 件物品、${state.logs.length} 条流水、分类与自定义图标</div>
+            </div>
+          </div>
+          ${icon('chevronRight', 18)}
+        </button>
+
+        <button type="button" class="settings-row" data-action="export-csv">
+          <div class="settings-row-left">
+            <span class="settings-icon" style="background:var(--purple-soft);color:var(--purple);">${icon('table', 18)}</span>
+            <div>
+              <div style="font-weight:600;">导出 CSV 表格（Excel / Numbers）</div>
+              <div class="settings-desc">生成带日均与单价的中文账单表格，方便电脑查看</div>
             </div>
           </div>
           ${icon('chevronRight', 18)}
@@ -757,8 +920,8 @@ export function renderSettingsPage(state) {
           <div class="settings-row-left">
             <span class="settings-icon" style="background:var(--purple-soft);color:var(--purple);">${icon('tag', 18)}</span>
             <div>
-              <div style="font-weight:600;">管理物品分类</div>
-              <div class="settings-desc">当前共 ${state.categories.length} 个分类</div>
+              <div style="font-weight:600;">分类拖拽排序与管理</div>
+              <div class="settings-desc">当前共 ${state.categories.length} 个小分类，可自由拖动排序或改名</div>
             </div>
           </div>
           ${icon('chevronRight', 18)}
@@ -793,7 +956,18 @@ export function renderSettingsPage(state) {
             <span class="settings-icon" style="background:var(--bg-secondary);color:var(--text-secondary);">${icon('box', 18)}</span>
             <div>
               <div style="font-weight:600;">追加演示数据</div>
-              <div class="settings-desc">添加药品余量、面膜、旧物、耳机等 6 件示例物品</div>
+              <div class="settings-desc">添加药品余量、面膜、旧大衣、耳机等 6 件示例物品</div>
+            </div>
+          </div>
+          ${icon('chevronRight', 18)}
+        </button>
+
+        <button type="button" class="settings-row" data-action="force-refresh-app">
+          <div class="settings-row-left">
+            <span class="settings-icon" style="background:var(--green-soft);color:var(--green);">${icon('refresh', 18)}</span>
+            <div>
+              <div style="font-weight:600;">检查并刷新到最新版</div>
+              <div class="settings-desc">当前版本 ${APP_VERSION} · 仅刷新网页缓存，不删除你的物品数据</div>
             </div>
           </div>
           ${icon('chevronRight', 18)}
@@ -801,7 +975,7 @@ export function renderSettingsPage(state) {
       </section>
 
       <p style="text-align:center;font-size:12px;color:var(--text-tertiary);margin:6px 0 0;">
-        数据 100% 存储在你的手机浏览器本地 IndexedDB 中，不上传任何服务器。
+        物尽其用 ${APP_VERSION} · 数据 100% 存储在手机本地 IndexedDB，不上传任何服务器。
       </p>
     </main>
   `;

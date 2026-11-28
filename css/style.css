@@ -1055,7 +1055,7 @@ button:active {
   font-weight: 700;
 }
 
-/* 表单样式 */
+/* 表单样式（修复 iOS Safari 日期/数字框对齐与溢出） */
 .form-stack {
   display: flex;
   flex-direction: column;
@@ -1064,30 +1064,53 @@ button:active {
 
 .form-row-2 {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: 10px;
+  align-items: end;
 }
 
 .field {
   display: flex;
   flex-direction: column;
   gap: 5px;
+  min-width: 0;
 }
 
 .field label {
   font-size: 12px;
   font-weight: 600;
   color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .field input, .field select, .field textarea {
   width: 100%;
+  max-width: 100%;
+  min-width: 0;
   background: var(--bg-secondary);
   border: 1px solid transparent;
   border-radius: 12px;
-  padding: 10px 12px;
+  padding: 0 12px;
+  height: 42px;
+  line-height: 20px;
   outline: none;
   font-size: 15px;
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.field input[type="date"],
+.field input[type="month"] {
+  display: flex;
+  align-items: center;
+  padding: 0 10px;
+}
+
+.field textarea {
+  height: auto;
+  padding: 10px 12px;
 }
 
 .field input:focus, .field select:focus, .field textarea:focus {
@@ -1327,4 +1350,283 @@ button:active {
 .segmented.four {
   grid-template-columns: repeat(4, 1fr);
 }
+
+/* v3.0 精修：苹果极简卡片微边框与双列紧凑网格 */
+.item-card,
+.summary-banner,
+.detail-hero,
+.section-card,
+.settings-group {
+  border: 0.5px solid var(--separator);
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.chip-count {
+  font-size: 11px;
+  opacity: 0.72;
+  font-variant-numeric: tabular-nums;
+}
+
+.chip.active .chip-count {
+  opacity: 0.92;
+}
+
+.chip-manage {
+  border: 1px dashed var(--separator);
+  color: var(--blue);
+}
+
+.item-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.grid-card {
+  background: var(--bg-elevated);
+  border: 0.5px solid var(--separator);
+  border-radius: var(--radius-lg);
+  padding: 12px;
+  box-shadow: var(--shadow-sm);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 9px;
+}
+
+.grid-card-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.grid-avatar {
+  width: 42px;
+  height: 42px;
+  border-radius: 12px;
+  background: var(--bg-secondary);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 22px;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.grid-avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.grid-name {
+  font-size: 14px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.grid-cost-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px;
+}
+
+.grid-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 0.5px solid var(--separator);
+}
+
+/* 苹果 Emoji 自由导入条 */
+.emoji-custom-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.emoji-preview-box {
+  width: 42px;
+  height: 42px;
+  border-radius: 12px;
+  background: var(--blue-soft);
+  border: 1.5px solid var(--blue);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 23px;
+  flex-shrink: 0;
+}
+
+.emoji-section-label {
+  font-size: 11px;
+  color: var(--text-tertiary);
+  margin: 4px 0 2px;
+}
+
+.emoji-opt-wrap {
+  position: relative;
+  display: inline-flex;
+}
+
+.emoji-del-mini {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--red);
+  color: #FFFFFF;
+  font-size: 11px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+}
+
+/* 可触摸拖拽的分类排序列表 */
+.cat-sort-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.cat-sort-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  background: var(--bg-secondary);
+  border-radius: 13px;
+  padding: 9px 11px;
+  border: 1px solid transparent;
+  transition: transform 0.14s ease, box-shadow 0.14s ease, border-color 0.14s ease;
+}
+
+.cat-sort-item.dragging {
+  opacity: 0.92;
+  background: var(--bg-elevated);
+  border-color: var(--blue);
+  box-shadow: var(--shadow-md);
+  transform: scale(1.02);
+  position: relative;
+  z-index: 10;
+}
+
+.cat-drag-handle {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-tertiary);
+  touch-action: none;
+  cursor: grab;
+  flex-shrink: 0;
+}
+
+.cat-drag-handle:active {
+  cursor: grabbing;
+  color: var(--blue);
+}
+
+.cat-name-btn {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+  font-size: 14px;
+}
+
+/* 统计页 SVG 环形占比图 + 状态分布条 */
+.donut-wrap {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+.donut-svg-box {
+  position: relative;
+  width: 126px;
+  height: 126px;
+  flex-shrink: 0;
+}
+
+.donut-center {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  pointer-events: none;
+}
+
+.donut-legend {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.legend-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.legend-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.dist-bar {
+  display: flex;
+  height: 10px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--bg-secondary);
+  gap: 2px;
+}
+
+.dist-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.dist-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
 

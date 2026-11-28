@@ -516,6 +516,22 @@ export function computeGlobalStats(items, allLogs, todayStr = getTodayStr(), opt
   const bestValue = [...withDaily].sort((a, b) => a.metrics.dailyCost - b.metrics.dailyCost).slice(0, 5);
   const highestDaily = [...withDaily].sort((a, b) => b.metrics.dailyCost - a.metrics.dailyCost).slice(0, 5);
 
+  // 各活跃度状态数量分布（供状态分布条使用）
+  const activityDist = {
+    frequent: 0,
+    active: 0,
+    low: 0,
+    idle: 0,
+    unstarted: 0,
+    retired: 0
+  };
+  for (const e of enriched) {
+    const code = e.metrics.activity?.code;
+    if (code && Object.prototype.hasOwnProperty.call(activityDist, code)) {
+      activityDist[code] += 1;
+    }
+  }
+
   return {
     totalCount: enriched.length,
     allTotalCount: allEnriched.length,
@@ -532,6 +548,7 @@ export function computeGlobalStats(items, allLogs, todayStr = getTodayStr(), opt
     idleCount,
     lowOrIdleCount,
     legacyCount,
+    activityDist,
     byCategory,
     bestValue,
     highestDaily,

@@ -1,4 +1,4 @@
-// 主应用控制器：状态管理、事件委托、按默认用量扣减、耗尽自动提醒退役、精准统计开关
+// 主应用控制器（v3.0：双列网格切换、分类长按排序、苹果 Emoji 常用库、CSV 导出、一键清缓存更新）
 import {
   getAllData,
   saveItem,
@@ -6,7 +6,9 @@ import {
   saveLog,
   deleteLog,
   saveMeta,
+  renameCategoryForItems,
   exportBackupJSON,
+  exportCSVText,
   importBackupJSON,
   seedSampleData
 } from './db.js';
@@ -33,11 +35,13 @@ const state = {
   items: [],
   logs: [],
   categories: [],
+  customEmojis: [],
+  viewMode: 'list', // list | grid
   theme: 'auto',
   tab: 'items', // items | stats | settings
   selectedItemId: null,
   filterStatus: 'active',
-  filterTag: 'all', // all | expiry | frequent | low_idle | legacy
+  filterTag: 'all',
   filterCategory: '全部',
   searchQuery: '',
   sortBy: 'newest',
@@ -102,12 +106,53 @@ function syncClockTicker() {
   }
 }
 
+function triggerDownload(content, filename, mimeType) {
+  const blob = new Blob([content], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
+function getAllCategoryCounts() {
+  const counts = {};
+  for (const it of state.items) {
+    const c = it.category || '其他';
+    counts[c] = (counts[c] || 0) + 1;
+  }
+  return counts;
+}
+
+function openCategoryManager() {
+  openCategoriesModal({
+    categories: state.categories,
+    itemCounts: getAllCategoryCounts(),
+    onRename: async (oldName, newName) => {
+      await renameCategoryForItems(oldName, newName);
+      if (state.filterCategory === oldName) {
+        state.filterCategory = newName;
+      }
+    },
+    onSave: async (cats) => {
+      await saveMeta('categories', cats);
+      await reloadData();
+      showToast('分类顺序与名称已保存');
+    }
+  });
+}
+
 async function reloadData() {
   try {
     const data = await getAllData();
     state.items = data.items;
     state.logs = data.logs;
     state.categories = data.categories;
+    state.customEmojis = data.customEmojis;
+    state.viewMode = data.viewMode;
     state.theme = data.theme;
     state.activeTimer = getActiveTimer();
     applyTheme(state.theme);
@@ -166,6 +211,28 @@ function bindDynamicInputs() {
       state.sortBy = e.target.value;
       render();
     });
+  }
+
+  // 长按首页任意分类胶囊直接弹出拖拽排序面板
+  const catBar = document.getElementById('category-chip-bar');
+  if (catBar) {
+    let pressTimer = null;
+    catBar.addEventListener('pointerdown', (e) => {
+      if (!e.target.closest('[data-cat-chip]')) return;
+      pressTimer = setTimeout(() => {
+        pressTimer = null;
+        openCategoryManager();
+      }, 520);
+    });
+    const cancelPress = () => {
+      if (pressTimer) {
+        clearTimeout(pressTimer);
+        pressTimer = null;
+      }
+    };
+    catBar.addEventListener('pointerup', cancelPress);
+    catBar.addEventListener('pointercancel', cancelPress);
+    catBar.addEventListener('pointermove', cancelPress);
   }
 
   const importInput = document.getElementById('import-backup-input');
@@ -239,6 +306,14 @@ appEl.addEventListener('click', async (e) => {
       window.scrollTo(0, 0);
       break;
 
+    case 'toggle-view-mode': {
+      const nextMode = state.viewMode === 'grid' ? 'list' : 'grid';
+      state.viewMode = nextMode;
+      await saveMeta('viewMode', nextMode);
+      render();
+      break;
+    }
+
     case 'set-status':
       state.filterStatus = target.dataset.val;
       render();
@@ -270,6 +345,11 @@ appEl.addEventListener('click', async (e) => {
     case 'open-add-item':
       openItemFormModal({
         categories: state.categories,
+        customEmojis: state.customEmojis,
+        onSaveCustomEmojis: async (list) => {
+          state.customEmojis = list;
+          await saveMeta('customEmojis', list);
+        },
         onSave: async (payload) => {
           await saveItem(payload);
           await reloadData();
@@ -284,6 +364,11 @@ appEl.addEventListener('click', async (e) => {
       openItemFormModal({
         item,
         categories: state.categories,
+        customEmojis: state.customEmojis,
+        onSaveCustomEmojis: async (list) => {
+          state.customEmojis = list;
+          await saveMeta('customEmojis', list);
+        },
         onSave: async (payload) => {
           await saveItem(payload);
           await reloadData();
@@ -312,7 +397,6 @@ appEl.addEventListener('click', async (e) => {
       if (!item) return;
       const before = computeItemMetrics(item, state.logs);
       const step = before.defaultStep || 1;
-      // 若为消耗品且余量不足默认步长，按剩余量扣减至 0
       const amount = before.consumable
         ? Math.min(step, Math.max(0.1, before.consumable.remaining))
         : step;
@@ -470,28 +554,20 @@ appEl.addEventListener('click', async (e) => {
 
     case 'export-backup': {
       const json = await exportBackupJSON();
-      const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `物尽其用备份_${getTodayStr()}.json`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
-      showToast('备份文件已开始下载');
+      triggerDownload(json, `物尽其用备份_${getTodayStr()}.json`, 'application/json;charset=utf-8');
+      showToast('JSON 备份文件已开始下载');
+      break;
+    }
+
+    case 'export-csv': {
+      const csv = await exportCSVText();
+      triggerDownload(csv, `物尽其用账单_${getTodayStr()}.csv`, 'text/csv;charset=utf-8');
+      showToast('CSV 表格已开始下载（支持 Excel / Numbers）');
       break;
     }
 
     case 'manage-categories':
-      openCategoriesModal({
-        categories: state.categories,
-        onSave: async (cats) => {
-          await saveMeta('categories', cats);
-          await reloadData();
-          showToast('分类已更新');
-        }
-      });
+      openCategoryManager();
       break;
 
     case 'cycle-theme': {
@@ -513,8 +589,24 @@ appEl.addEventListener('click', async (e) => {
       state.filterTag = 'all';
       state.filterCategory = '全部';
       await reloadData();
-      showToast('已载入 6 件演示物品（含药品余量、面膜与旧物）');
+      showToast('已载入 6 件演示物品');
       break;
+
+    case 'force-refresh-app': {
+      try {
+        if ('caches' in window) {
+          const keys = await caches.keys();
+          await Promise.all(keys.map((k) => caches.delete(k)));
+        }
+        if ('serviceWorker' in navigator) {
+          const regs = await navigator.serviceWorker.getRegistrations();
+          await Promise.all(regs.map((r) => r.unregister()));
+        }
+      } catch {}
+      showToast('缓存已清理，正在刷新到最新版…');
+      setTimeout(() => location.reload(), 450);
+      break;
+    }
   }
 });
 
