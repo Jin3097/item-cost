@@ -138,12 +138,15 @@ export function resolveItemDate(item) {
  * 计算单件物品的多维度成本、消耗余量、保质期与智能活跃度状态
  */
 export function computeItemMetrics(item, allLogs = [], todayStr = getTodayStr()) {
-  // 1. 价格与四档价格类型
+  // 1. 价格、四档价格类型与追加维护/配件费（全成本合并）
   const priceType = item.priceType || 'exact'; // exact | estimate | unknown | gift
   const hasKnownPrice = priceType !== 'unknown';
   const rawPrice = priceType === 'gift' ? 0 : (hasKnownPrice ? Math.max(0, Number(item.price) || 0) : null);
+  const extraCosts = Array.isArray(item.extraCosts) ? item.extraCosts : [];
+  const extraCostTotal = extraCosts.reduce((s, c) => s + Math.max(0, Number(c.amount) || 0), 0);
   const resalePrice = item.status === 'sold' ? Math.max(0, Number(item.resalePrice) || 0) : 0;
-  const netCost = hasKnownPrice ? Math.max(0, rawPrice - resalePrice) : null;
+  const totalInvested = hasKnownPrice ? rawPrice + extraCostTotal : null;
+  const netCost = hasKnownPrice ? Math.max(0, totalInvested - resalePrice) : null;
   const isPriceEstimate = priceType === 'estimate';
 
   // 2. 日期精度与持有天数
@@ -384,10 +387,30 @@ export function computeItemMetrics(item, allLogs = [], todayStr = getTodayStr())
   // 是否存在保质期预警（仅在役物品提醒）
   const hasExpiryAlert = item.status === 'active' && Boolean(expiry && (expiry.status === 'expiring' || expiry.status === 'expired'));
 
+  // 11. 保修期 / 质保到期提醒（到期前 30 天内温和提醒，过期静默标注已过保）
+  const rawWarranty = (item.warrantyDate || '').trim() || null;
+  let warranty = null;
+  if (rawWarranty) {
+    const wDaysLeft = diffDays(todayStr, rawWarranty);
+    if (wDaysLeft < 0) {
+      warranty = { date: rawWarranty, daysLeft: wDaysLeft, status: 'expired', label: '已过保', badgeCls: 'badge-gray' };
+    } else if (wDaysLeft === 0) {
+      warranty = { date: rawWarranty, daysLeft: 0, status: 'expiring', label: '保修今日到期', badgeCls: 'badge-orange' };
+    } else if (wDaysLeft <= 30) {
+      warranty = { date: rawWarranty, daysLeft: wDaysLeft, status: 'expiring', label: `保修将到期 · 剩 ${wDaysLeft} 天`, badgeCls: 'badge-orange' };
+    } else {
+      warranty = { date: rawWarranty, daysLeft: wDaysLeft, status: 'ok', label: `保修至 ${rawWarranty}`, badgeCls: 'badge-blue' };
+    }
+  }
+  const hasWarrantyAlert = item.status === 'active' && warranty?.status === 'expiring';
+
   return {
     priceType,
     hasKnownPrice,
     price: rawPrice,
+    extraCosts,
+    extraCostTotal,
+    totalInvested,
     resalePrice,
     netCost,
     isPriceEstimate,
@@ -418,10 +441,37 @@ export function computeItemMetrics(item, allLogs = [], todayStr = getTodayStr())
     defaultStep,
     expiry,
     hasExpiryAlert,
+    warranty,
+    hasWarrantyAlert,
     activity,
     isLegacy,
     goal,
     tone
+  };
+}
+
+/**
+ * 计算心愿单模拟成本与冷静期倒计时
+ */
+export function computeWishMetrics(wish, todayStr = getTodayStr()) {
+  const price = Math.max(0, Number(wish.price) || 0);
+  const expectedUses = Math.max(0, Number(wish.expectedUses) || 0);
+  const expectedUnit = wish.expectedUnit || '次';
+  const simulatedUnitCost = expectedUses > 0 ? price / expectedUses : null;
+  const createdDate = wish.createdDate || getTodayStr(new Date(wish.createdAt || Date.now()));
+  const coolDays = Math.max(0, Math.round(Number(wish.coolDays) || 0));
+  const passedDays = Math.max(0, diffDays(createdDate, todayStr));
+  const remainCoolDays = Math.max(0, coolDays - passedDays);
+  return {
+    price,
+    expectedUses,
+    expectedUnit,
+    simulatedUnitCost,
+    createdDate,
+    coolDays,
+    passedDays,
+    remainCoolDays,
+    coolDone: remainCoolDays === 0
   };
 }
 
@@ -540,11 +590,13 @@ export function computeGlobalStats(items, allLogs, todayStr = getTodayStr(), opt
     finishedCount: finished.length,
     allFinishedCount: allEnriched.length - allActive.length,
     totalPurchase,
+    totalExtraCost: enriched.reduce((s, e) => s + (e.metrics.extraCostTotal || 0), 0),
     totalNetCost,
     totalResale,
     activeDailyTotal,
     expiryAlertCount,
     expiredCount,
+    warrantyAlertCount: allActive.filter((e) => e.metrics.hasWarrantyAlert).length,
     idleCount,
     lowOrIdleCount,
     legacyCount,
@@ -553,5 +605,101 @@ export function computeGlobalStats(items, allLogs, todayStr = getTodayStr(), opt
     bestValue,
     highestDaily,
     finishedList: finished.sort((a, b) => (b.metrics.effectiveEnd || '').localeCompare(a.metrics.effectiveEnd || ''))
+  };
+}
+
+/**
+ * 计算年度 / 月度消费复盘报告数据（含 1-12 月柱状数据、真香王、吃灰王、冷静拔草省钱统计）
+ */
+export function computePeriodReview(items, allLogs, wishlist = [], periodType = 'year', year = new Date().getFullYear(), month = new Date().getMonth() + 1, todayStr = getTodayStr(), options = {}) {
+  const yearPrefix = `${year}-`;
+  const monthPrefix = `${year}-${String(month).padStart(2, '0')}-`;
+  const matchDate = (dateStr) => {
+    if (!dateStr) return false;
+    return periodType === 'year' ? dateStr.startsWith(yearPrefix) : dateStr.startsWith(monthPrefix);
+  };
+
+  let enriched = items.map((item) => ({
+    item,
+    metrics: computeItemMetrics(item, allLogs, todayStr)
+  }));
+  if (options.exactOnly) {
+    enriched = enriched.filter((e) => !e.metrics.isLegacy);
+  }
+
+  // 归属到该年/月新购的物品（以 purchaseDate 或模糊起始日为准）
+  const boughtItems = enriched.filter(({ item, metrics }) => {
+    const refDate = item.datePrecision === 'exact' ? (item.purchaseDate || metrics.effectiveStart) : metrics.effectiveStart;
+    return matchDate(refDate);
+  }).sort((a, b) => (b.metrics.netCost || 0) - (a.metrics.netCost || 0));
+
+  const boughtCount = boughtItems.length;
+  const boughtPurchase = boughtItems.reduce((s, e) => s + (e.metrics.price || 0), 0);
+  const boughtResale = boughtItems.reduce((s, e) => s + (e.metrics.resalePrice || 0), 0);
+
+  // 该年/月发生的配件维护费（按维护记录自身日期统计）
+  let periodExtraCost = 0;
+  const monthlySpend = Array.from({ length: 12 }, (_, idx) => ({ month: idx + 1, spend: 0, count: 0 }));
+
+  for (const { item, metrics } of boughtItems) {
+    const refDate = item.datePrecision === 'exact' ? (item.purchaseDate || metrics.effectiveStart) : metrics.effectiveStart;
+    if (periodType === 'year' && refDate && refDate.startsWith(yearPrefix)) {
+      const mIdx = Number(refDate.slice(5, 7)) - 1;
+      if (mIdx >= 0 && mIdx < 12) {
+        monthlySpend[mIdx].spend += Math.max(0, (metrics.price || 0) - (metrics.resalePrice || 0));
+        monthlySpend[mIdx].count += 1;
+      }
+    }
+  }
+
+  for (const { metrics } of enriched) {
+    for (const ec of metrics.extraCosts || []) {
+      const amt = Math.max(0, Number(ec.amount) || 0);
+      if (matchDate(ec.date)) {
+        periodExtraCost += amt;
+        if (periodType === 'year' && ec.date && ec.date.startsWith(yearPrefix)) {
+          const mIdx = Number(ec.date.slice(5, 7)) - 1;
+          if (mIdx >= 0 && mIdx < 12) {
+            monthlySpend[mIdx].spend += amt;
+          }
+        }
+      }
+    }
+  }
+
+  const boughtNetCost = Math.max(0, boughtPurchase - boughtResale) + periodExtraCost;
+
+  // 冷静期成功拔草省钱统计
+  const droppedWishes = (wishlist || []).filter((w) => w.status === 'dropped' && matchDate(w.resolvedDate || w.createdDate));
+  const savedCount = droppedWishes.length;
+  const savedMoney = droppedWishes.reduce((s, w) => s + Math.max(0, Number(w.price) || 0), 0);
+
+  // 复盘三冠王（优先从本期新购中评，若本期无数据则为空）
+  const pricedBought = boughtItems.filter((e) => e.metrics.dailyCost !== null && (e.metrics.netCost || 0) > 0);
+  const bestValueItem = pricedBought.length > 0
+    ? [...pricedBought].sort((a, b) => a.metrics.dailyCost - b.metrics.dailyCost)[0]
+    : null;
+  const dustyCandidates = boughtItems.filter((e) => (e.metrics.netCost || 0) > 0 && (e.metrics.activity.code === 'idle' || e.metrics.activity.code === 'low'));
+  const dustyItem = dustyCandidates.length > 0
+    ? [...dustyCandidates].sort((a, b) => (b.metrics.netCost || 0) - (a.metrics.netCost || 0))[0]
+    : (pricedBought.length > 1 ? [...pricedBought].sort((a, b) => b.metrics.dailyCost - a.metrics.dailyCost)[0] : null);
+  const priciestItem = boughtItems.find((e) => (e.metrics.netCost || 0) > 0) || null;
+
+  return {
+    periodType,
+    year,
+    month,
+    boughtItems,
+    boughtCount,
+    boughtPurchase,
+    periodExtraCost,
+    boughtResale,
+    boughtNetCost,
+    savedCount,
+    savedMoney,
+    monthlySpend,
+    bestValueItem,
+    dustyItem,
+    priciestItem
   };
 }

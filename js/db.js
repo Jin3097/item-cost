@@ -77,6 +77,8 @@ export async function getAllData() {
       ? metaMap.categories
       : [...DEFAULT_CATEGORIES],
     customEmojis: Array.isArray(metaMap.customEmojis) ? metaMap.customEmojis : [],
+    combos: Array.isArray(metaMap.combos) ? metaMap.combos : [],
+    wishlist: Array.isArray(metaMap.wishlist) ? metaMap.wishlist : [],
     viewMode: metaMap.viewMode === 'grid' ? 'grid' : 'list',
     theme: metaMap.theme || 'auto'
   };
@@ -110,8 +112,8 @@ export async function exportCSVText() {
   const todayStr = getTodayStr();
   const escCell = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
   const headers = [
-    '物品名称', '分类', '存放位置', '状态', '价格类型', '原价(元)', '转卖回血(元)', '净成本(元)',
-    '购买时间', '持有天数', '计量方式', '累计用量', '剩余量', '保质期至', '日均成本(元/天)', '单次/每小时成本', '备注'
+    '物品名称', '分类', '存放位置', '状态', '价格类型', '原价(元)', '配件维护费(元)', '转卖回血(元)', '净成本(元)',
+    '购买时间', '持有天数', '计量方式', '累计用量', '剩余量', '保质期至', '保修期至', '日均成本(元/天)', '单次/每小时成本', '备注'
   ];
   const ptMap = { exact: '精确', estimate: '估算', unknown: '忘价', gift: '赠品' };
   const modeMap = { count: '按次/余量', duration: '按时长', days: '按天自动' };
@@ -136,6 +138,7 @@ export async function exportCSVText() {
       m.activity.label,
       ptMap[m.priceType] || '精确',
       m.price ?? '',
+      m.extraCostTotal || 0,
       m.resalePrice || 0,
       m.netCost ?? '',
       m.dateDisplayText,
@@ -144,6 +147,7 @@ export async function exportCSVText() {
       usageStr,
       remainStr,
       m.expiry?.date || '',
+      m.warranty?.date || '',
       m.dailyCost !== null ? m.dailyCost.toFixed(2) : '',
       unitCostStr,
       item.note || ''
@@ -217,10 +221,12 @@ export async function exportBackupJSON() {
   const data = await getAllData();
   return JSON.stringify({
     app: 'item-cost-pwa',
-    version: 3,
+    version: 4,
     exportedAt: new Date().toISOString(),
     categories: data.categories,
     customEmojis: data.customEmojis,
+    combos: data.combos,
+    wishlist: data.wishlist,
     items: data.items,
     logs: data.logs
   }, null, 2);
@@ -255,6 +261,12 @@ export async function importBackupJSON(jsonText, mode = 'replace') {
     }
     if (Array.isArray(parsed.customEmojis)) {
       metaStore.put({ key: 'customEmojis', value: parsed.customEmojis });
+    }
+    if (Array.isArray(parsed.combos)) {
+      metaStore.put({ key: 'combos', value: parsed.combos });
+    }
+    if (Array.isArray(parsed.wishlist)) {
+      metaStore.put({ key: 'wishlist', value: parsed.wishlist });
     }
   });
   return { items: parsed.items.length, logs: parsed.logs.length };

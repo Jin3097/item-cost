@@ -1,6 +1,6 @@
 // Bottom Sheet 弹窗组件集合（v3.0：全站等高对齐、苹果 Emoji 导入+常用库、存放位置、触摸拖拽分类排序）
 import { icon } from './icons.js';
-import { getTodayStr, formatMoney, formatNum, diffDays } from './calc.js';
+import { getTodayStr, formatMoney, formatNum, diffDays, addMonths } from './calc.js';
 import { compressImageFile } from './db.js';
 
 export function esc(str) {
@@ -42,7 +42,7 @@ export function closeModal() {
   if (root) root.innerHTML = '';
 }
 
-function mountSheet(title, bodyHtml, onMount) {
+export function mountSheet(title, bodyHtml, onMount) {
   const root = modalRoot();
   root.innerHTML = `
     <div class="modal-backdrop" data-close-backdrop="1">
@@ -216,7 +216,7 @@ export function openItemFormModal({ item = null, categories = [], customEmojis =
       </div>
 
       <div class="form-section-box" id="expiry-section-box">
-        <div class="form-section-title">保质期 / 有效期提醒（选填）</div>
+        <div class="form-section-title">保质期 & 保修期提醒（选填）</div>
         <div class="form-row-2">
           <div class="field">
             <label>到期日期</label>
@@ -227,7 +227,17 @@ export function openItemFormModal({ item = null, categories = [], customEmojis =
             <input name="paoMonths" type="number" min="0" max="120" step="1" placeholder="如 6 或 12" value="${item?.paoMonths ? esc(item.paoMonths) : ''}" />
           </div>
         </div>
-        <span class="field-hint">两项都填时取较早日期；到期前 30 天内橙标提醒「注意保质期」。</span>
+        <div class="field">
+          <label>保修到期日（数码/家电质保）</label>
+          <input name="warrantyDate" type="date" value="${esc(item?.warrantyDate || '')}" />
+          <div class="preset-pills" id="warranty-presets" style="margin-top:4px;">
+            <button type="button" class="preset-pill" data-w-months="12" style="padding:5px 10px;font-size:12px;">购日起 1 年保</button>
+            <button type="button" class="preset-pill" data-w-months="24" style="padding:5px 10px;font-size:12px;">2 年保</button>
+            <button type="button" class="preset-pill" data-w-months="36" style="padding:5px 10px;font-size:12px;">3 年保</button>
+            <button type="button" class="preset-pill" data-w-months="0" style="padding:5px 10px;font-size:12px;">清空</button>
+          </div>
+        </div>
+        <span class="field-hint">保质期/保修期均在到期前 30 天温和提醒；保修过期后静默显示已过保。</span>
       </div>
 
       <div class="field">
@@ -460,6 +470,19 @@ export function openItemFormModal({ item = null, categories = [], customEmojis =
       updateDateUI();
     });
 
+    sheet.querySelector('#warranty-presets').addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-w-months]');
+      if (!btn) return;
+      const m = Number(btn.dataset.wMonths);
+      if (m <= 0) {
+        form.elements.warrantyDate.value = '';
+        return;
+      }
+      const base = (datePrecision === 'exact' && form.elements.purchaseDate.value) || today;
+      const targetDate = addMonths(base, m);
+      if (targetDate) form.elements.warrantyDate.value = targetDate;
+    });
+
     const photoInput = sheet.querySelector('#photo-input');
     const photoPreview = sheet.querySelector('#photo-preview');
     const photoClear = sheet.querySelector('#photo-clear');
@@ -549,6 +572,8 @@ export function openItemFormModal({ item = null, categories = [], customEmojis =
         fuzzyDate,
         expiryDate: String(fd.get('expiryDate') || '').trim(),
         paoMonths: Math.max(0, Math.round(Number(fd.get('paoMonths')) || 0)),
+        warrantyDate: String(fd.get('warrantyDate') || '').trim(),
+        extraCosts: Array.isArray(item?.extraCosts) ? item.extraCosts : [],
         emoji: finalEmoji,
         photo: photoDataUrl,
         note: String(fd.get('note') || '').trim(),

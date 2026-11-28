@@ -1,4 +1,4 @@
-const CACHE_NAME = 'item-cost-pwa-v3';
+const CACHE_NAME = 'item-cost-pwa-v4';
 const ASSETS = [
   './',
   './index.html',
@@ -8,6 +8,9 @@ const ASSETS = [
   './js/calc.js',
   './js/db.js',
   './js/timer.js',
+  './js/modals.js',
+  './js/modals_v4.js',
+  './js/views.js',
   './js/app.js',
   './icons/icon.svg',
   './icons/icon-192.png',

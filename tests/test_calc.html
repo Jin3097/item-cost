@@ -11,8 +11,10 @@
       diffDays,
       addMonths,
       computeItemMetrics,
+      computeWishMetrics,
       buildMonthCalendar,
       computeGlobalStats,
+      computePeriodReview,
       formatDuration,
       formatClock
     } from '../js/calc.js';
@@ -118,6 +120,30 @@
     const cal = buildMonthCalendar(shoeLogs, 2026, 1);
     const jan12 = cal.find((c) => !c.empty && c.dateStr === '2026-01-12');
     assert('月历聚合与时间格式化正确', jan12 && jan12.total === 2 && formatDuration(95) === '1 小时 35 分' && formatClock(65000) === '01:05');
+
+    // 9. v4.0：维护配件费全成本合并 + 保修期提醒 + 心愿单冷静期 + 年度/月度复盘
+    const cam = {
+      id: 'cam1', name: '相机', price: 3000, priceType: 'exact',
+      datePrecision: 'exact', purchaseDate: '2026-01-01', startDate: '2026-01-01',
+      mode: 'count', unit: '次', status: 'active',
+      warrantyDate: '2026-04-05',
+      extraCosts: [
+        { id: 'ec1', date: '2026-02-10', amount: 400, note: '买电池和SD卡' },
+        { id: 'ec2', date: '2026-03-01', amount: 600, note: '配定焦镜头' }
+      ]
+    };
+    const mCam = computeItemMetrics(cam, [{ id: 'cl1', itemId: 'cam1', date: '2026-03-19', amount: 10 }], '2026-03-20');
+    assert('维护费全成本合并：3000 + 1000 = 4000，单次 400 元', mCam.extraCostTotal === 1000 && mCam.netCost === 4000 && mCam.unitCost === 400);
+    assert('保修期 2026-04-05 距 03-20 剩 16 天触发温和临期提醒', mCam.hasWarrantyAlert === true && mCam.warranty.daysLeft === 16);
+
+    const wish1 = { id: 'w1', name: '新款耳机', price: 1200, expectedUses: 40, expectedUnit: '次', coolDays: 7, createdDate: '2026-03-18', status: 'waiting' };
+    const wm = computeWishMetrics(wish1, '2026-03-20');
+    assert('心愿单模拟单次 30 元，冷静剩 5 天', wm.simulatedUnitCost === 30 && wm.remainCoolDays === 5 && wm.coolDone === false);
+
+    const droppedWish = { id: 'w2', name: '冲动买的游戏机', price: 2500, status: 'dropped', resolvedDate: '2026-03-15' };
+    const yrReview = computePeriodReview([cam, med], [...medLogs], [wish1, droppedWish], 'year', 2026, 3, '2026-03-20');
+    assert('年度复盘净花费 = 3000 + 120 + 1000 = 4120，拔草省 2500', yrReview.boughtNetCost === 4120 && yrReview.savedMoney === 2500 && yrReview.savedCount === 1);
+    assert('年度 12 个月柱状数组包含 1/2/3 月消费', yrReview.monthlySpend[0].spend === 3120 && yrReview.monthlySpend[1].spend === 400 && yrReview.monthlySpend[2].spend === 600);
 
     const passed = results.filter((r) => r.pass).length;
     const summary = `TESTS_RESULT: ${passed}/${results.length} PASSED\n` +

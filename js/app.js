@@ -1,4 +1,4 @@
-// 主应用控制器（v3.0：双列网格切换、分类长按排序、苹果 Emoji 常用库、CSV 导出、一键清缓存更新）
+// 主应用控制器（v4.0：套装一键打卡/批量撤销、单品维护费、心愿单冷静期、年度/月度消费复盘）
 import {
   getAllData,
   saveItem,
@@ -23,6 +23,11 @@ import {
   esc
 } from './modals.js';
 import {
+  openExtraCostModal,
+  openWishFormModal,
+  openBatchComboModal
+} from './modals_v4.js';
+import {
   renderItemsPage,
   renderDetailPage,
   renderStatsPage,
@@ -36,15 +41,20 @@ const state = {
   logs: [],
   categories: [],
   customEmojis: [],
-  viewMode: 'list', // list | grid
+  combos: [],
+  wishlist: [],
+  viewMode: 'list',
   theme: 'auto',
   tab: 'items', // items | stats | settings
   selectedItemId: null,
-  filterStatus: 'active',
+  filterStatus: 'active', // active | wishlist | finished
   filterTag: 'all',
   filterCategory: '全部',
   searchQuery: '',
   sortBy: 'newest',
+  statsPeriod: 'all', // all | year | month
+  reviewYear: now.getFullYear(),
+  reviewMonth: now.getMonth() + 1,
   statsExactOnly: false,
   calYear: now.getFullYear(),
   calMonth: now.getMonth() + 1,
@@ -83,7 +93,7 @@ function showToast(message, actionBtn = null) {
   }
   toastTimer = setTimeout(() => {
     toastRoot.innerHTML = '';
-  }, handler ? 5000 : 2600);
+  }, handler ? 5500 : 2600);
 }
 
 function syncClockTicker() {
@@ -152,6 +162,8 @@ async function reloadData() {
     state.logs = data.logs;
     state.categories = data.categories;
     state.customEmojis = data.customEmojis;
+    state.combos = data.combos;
+    state.wishlist = data.wishlist;
     state.viewMode = data.viewMode;
     state.theme = data.theme;
     state.activeTimer = getActiveTimer();
@@ -213,7 +225,6 @@ function bindDynamicInputs() {
     });
   }
 
-  // 长按首页任意分类胶囊直接弹出拖拽排序面板
   const catBar = document.getElementById('category-chip-bar');
   if (catBar) {
     let pressTimer = null;
@@ -341,6 +352,189 @@ appEl.addEventListener('click', async (e) => {
       state.statsExactOnly = !state.statsExactOnly;
       render();
       break;
+
+    case 'set-stats-period':
+      state.statsPeriod = target.dataset.val;
+      render();
+      break;
+
+    case 'review-prev':
+      if (state.statsPeriod === 'year') {
+        state.reviewYear -= 1;
+      } else {
+        state.reviewMonth -= 1;
+        if (state.reviewMonth < 1) {
+          state.reviewMonth = 12;
+          state.reviewYear -= 1;
+        }
+      }
+      render();
+      break;
+
+    case 'review-next':
+      if (state.statsPeriod === 'year') {
+        state.reviewYear += 1;
+      } else {
+        state.reviewMonth += 1;
+        if (state.reviewMonth > 12) {
+          state.reviewMonth = 1;
+          state.reviewYear += 1;
+        }
+      }
+      render();
+      break;
+
+    case 'open-batch-combo':
+      openBatchComboModal({
+        items: state.items,
+        combos: state.combos,
+        onSaveCombos: async (nextCombos) => {
+          state.combos = nextCombos;
+          await saveMeta('combos', nextCombos);
+          render();
+        },
+        onRunBatch: async (entries, dateStr, noteLabel) => {
+          const createdIds = [];
+          for (const en of entries) {
+            const saved = await saveLog({
+              itemId: en.itemId,
+              date: dateStr,
+              amount: en.amount,
+              note: noteLabel
+            });
+            createdIds.push(saved.id);
+          }
+          await reloadData();
+          showToast(`${noteLabel}完成：已记录 ${createdIds.length} 件物品`, {
+            label: '全部撤销',
+            onClick: async () => {
+              for (const lid of createdIds) {
+                await deleteLog(lid);
+              }
+              await reloadData();
+              showToast(`已撤销刚才批量打卡的 ${createdIds.length} 条记录`);
+            }
+          });
+        }
+      });
+      break;
+
+    case 'open-add-extra-cost': {
+      const item = state.items.find((i) => i.id === id);
+      if (!item) return;
+      openExtraCostModal({
+        item,
+        onSave: async (ec) => {
+          const nextExtras = [ec, ...(Array.isArray(item.extraCosts) ? item.extraCosts : [])];
+          await saveItem({ ...item, extraCosts: nextExtras });
+          await reloadData();
+          showToast(`已追加维护费 +${formatMoney(ec.amount)} 并重算成本`);
+        }
+      });
+      break;
+    }
+
+    case 'delete-extra-cost': {
+      const item = state.items.find((i) => i.id === id);
+      const ecId = target.dataset.ecId;
+      if (!item || !ecId) return;
+      if (!confirm('确定删除这笔维护/配件费吗？')) return;
+      const nextExtras = (item.extraCosts || []).filter((c) => c.id !== ecId);
+      await saveItem({ ...item, extraCosts: nextExtras });
+      await reloadData();
+      showToast('已删除该笔维护费');
+      break;
+    }
+
+    case 'open-add-wish':
+      openWishFormModal({
+        categories: state.categories,
+        onSave: async (wish) => {
+          const next = [wish, ...state.wishlist];
+          await saveMeta('wishlist', next);
+          state.filterStatus = 'wishlist';
+          await reloadData();
+          showToast(`已将「${wish.name}」加入心愿单，冷静 ${wish.coolDays} 天`);
+        }
+      });
+      break;
+
+    case 'edit-wish': {
+      const wish = state.wishlist.find((w) => w.id === id);
+      if (!wish) return;
+      openWishFormModal({
+        wish,
+        categories: state.categories,
+        onSave: async (updated) => {
+          const next = state.wishlist.map((w) => (w.id === updated.id ? updated : w));
+          await saveMeta('wishlist', next);
+          await reloadData();
+          showToast('心愿已更新');
+        }
+      });
+      break;
+    }
+
+    case 'drop-wish': {
+      const wish = state.wishlist.find((w) => w.id === id);
+      if (!wish) return;
+      const next = state.wishlist.map((w) => (w.id === id ? { ...w, status: 'dropped', resolvedDate: getTodayStr() } : w));
+      await saveMeta('wishlist', next);
+      await reloadData();
+      showToast(`太棒了！成功拔草「${wish.name}」，省下 ${formatMoney(wish.price)}`);
+      break;
+    }
+
+    case 'buy-wish': {
+      const wish = state.wishlist.find((w) => w.id === id);
+      if (!wish) return;
+      const mode = wish.expectedUnit === '天' ? 'days' : (wish.expectedUnit === '小时' ? 'duration' : 'count');
+      const today = getTodayStr();
+      await saveItem({
+        name: wish.name,
+        price: wish.price,
+        priceType: 'exact',
+        category: wish.category || state.categories[0] || '其他',
+        location: '',
+        mode,
+        unit: mode === 'count' ? (wish.expectedUnit || '次') : (mode === 'duration' ? '小时' : '天'),
+        totalQuantity: 0,
+        defaultStep: 1,
+        initialUsage: 0,
+        targetCost: wish.expectedUses > 0 && wish.price > 0 ? Number((wish.price / wish.expectedUses).toFixed(2)) : 0,
+        datePrecision: 'exact',
+        purchaseDate: today,
+        startDate: today,
+        fuzzyDate: '',
+        expiryDate: '',
+        paoMonths: 0,
+        warrantyDate: '',
+        extraCosts: [],
+        emoji: wish.emoji || '📦',
+        photo: '',
+        note: wish.reason ? `心愿单转入：${wish.reason}` : '从心愿单转入',
+        status: 'active',
+        resalePrice: 0,
+        endDate: ''
+      });
+      const nextWishes = state.wishlist.map((w) => (w.id === id ? { ...w, status: 'bought', resolvedDate: today } : w));
+      await saveMeta('wishlist', nextWishes);
+      state.filterStatus = 'active';
+      await reloadData();
+      showToast(`「${wish.name}」已转为正式在役物品！`);
+      break;
+    }
+
+    case 'delete-wish': {
+      const wish = state.wishlist.find((w) => w.id === id);
+      if (!wish) return;
+      if (!confirm(`确定删除心愿「${wish.name}」吗？`)) return;
+      const next = state.wishlist.filter((w) => w.id !== id);
+      await saveMeta('wishlist', next);
+      await reloadData();
+      showToast('已删除该条心愿');
+      break;
+    }
 
     case 'open-add-item':
       openItemFormModal({
