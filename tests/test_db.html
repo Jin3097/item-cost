@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head><meta charset="UTF-8" /><title>DB 集成测试</title></head>
+<body>
+  <pre id="out">Running...</pre>
+  <script type="module">
+    const out = document.getElementById('out');
+    const log = (s) => { out.textContent += '\n' + s; };
+    window.addEventListener('error', (e) => log('ERR: ' + e.message));
+    window.addEventListener('unhandledrejection', (e) => log('REJ: ' + (e.reason?.message || e.reason)));
+    try {
+      log('1. importing db.js');
+      const db = await import('../js/db.js');
+      log('2. calling getAllData()');
+      const d1 = await db.getAllData();
+      log('3. initial items=' + d1.items.length + ', cats=' + d1.categories.length);
+      log('4. calling seedSampleData()');
+      await db.seedSampleData();
+      const d2 = await db.getAllData();
+      log('5. seeded items=' + d2.items.length + ', logs=' + d2.logs.length);
+      const json = await db.exportBackupJSON();
+      log('6. exported bytes=' + json.length);
+      const imp = await db.importBackupJSON(json, 'replace');
+      log('7. imported items=' + imp.items + ', logs=' + imp.logs);
+      log('DB_TEST_PASSED');
+    } catch (err) {
+      log('CATCH: ' + (err?.stack || err));
+    }
+  </script>
+</body>
+</html>

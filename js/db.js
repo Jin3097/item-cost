@@ -1,0 +1,408 @@
+// IndexedDB 本地存储封装 + 图片压缩 + JSON 备份导出/导入
+import { getTodayStr } from './calc.js';
+
+const DB_NAME = 'item_cost_pwa_db';
+const DB_VERSION = 1;
+
+export const DEFAULT_CATEGORIES = ['数码', '服饰', '日用', '运动', '药品', '美护', '娱乐', '会员', '其他'];
+
+let dbPromise = null;
+
+function openDB() {
+  if (dbPromise) return dbPromise;
+  dbPromise = new Promise((resolve, reject) => {
+    const req = indexedDB.open(DB_NAME, DB_VERSION);
+    req.onupgradeneeded = (e) => {
+      const db = e.target.result;
+      if (!db.objectStoreNames.contains('items')) {
+        db.createObjectStore('items', { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains('logs')) {
+        const logStore = db.createObjectStore('logs', { keyPath: 'id' });
+        logStore.createIndex('itemId', 'itemId', { unique: false });
+        logStore.createIndex('date', 'date', { unique: false });
+      }
+      if (!db.objectStoreNames.contains('meta')) {
+        db.createObjectStore('meta', { keyPath: 'key' });
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+  return dbPromise;
+}
+
+function runTx(storeNames, mode, fn) {
+  return openDB().then((db) => new Promise((resolve, reject) => {
+    const tx = db.transaction(storeNames, mode);
+    let result;
+    try {
+      result = fn(tx);
+    } catch (err) {
+      reject(err);
+      return;
+    }
+    tx.oncomplete = () => resolve(result);
+    tx.onerror = () => reject(tx.error);
+  }));
+}
+
+function reqToPromise(req) {
+  return new Promise((resolve, reject) => {
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+export function genId(prefix = 'id') {
+  if (typeof crypto !== 'undefined' && crypto.randomUUID) {
+    return `${prefix}_${crypto.randomUUID().slice(0, 12)}`;
+  }
+  return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
+export async function getAllData() {
+  const db = await openDB();
+  const tx = db.transaction(['items', 'logs', 'meta'], 'readonly');
+  const [items, logs, metaRows] = await Promise.all([
+    reqToPromise(tx.objectStore('items').getAll()),
+    reqToPromise(tx.objectStore('logs').getAll()),
+    reqToPromise(tx.objectStore('meta').getAll())
+  ]);
+  const metaMap = Object.fromEntries(metaRows.map((r) => [r.key, r.value]));
+  return {
+    items: items.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0)),
+    logs: logs.sort((a, b) => (b.date || '').localeCompare(a.date || '') || (b.createdAt || 0) - (a.createdAt || 0)),
+    categories: Array.isArray(metaMap.categories) && metaMap.categories.length > 0
+      ? metaMap.categories
+      : [...DEFAULT_CATEGORIES],
+    theme: metaMap.theme || 'auto'
+  };
+}
+
+export async function saveItem(item) {
+  const now = Date.now();
+  const record = {
+    ...item,
+    id: item.id || genId('item'),
+    createdAt: item.createdAt || now,
+    updatedAt: now
+  };
+  await runTx(['items'], 'readwrite', (tx) => {
+    tx.objectStore('items').put(record);
+  });
+  return record;
+}
+
+export async function deleteItemWithLogs(itemId) {
+  const db = await openDB();
+  const tx = db.transaction(['items', 'logs'], 'readwrite');
+  tx.objectStore('items').delete(itemId);
+  const logStore = tx.objectStore('logs');
+  const idx = logStore.index('itemId');
+  const keys = await reqToPromise(idx.getAllKeys(itemId));
+  for (const k of keys) {
+    logStore.delete(k);
+  }
+  await new Promise((resolve, reject) => {
+    tx.oncomplete = resolve;
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+export async function saveLog(log) {
+  const now = Date.now();
+  const record = {
+    ...log,
+    id: log.id || genId('log'),
+    date: log.date || getTodayStr(),
+    amount: Number(log.amount) || 0,
+    note: (log.note || '').trim(),
+    createdAt: log.createdAt || now
+  };
+  await runTx(['logs'], 'readwrite', (tx) => {
+    tx.objectStore('logs').put(record);
+  });
+  return record;
+}
+
+export async function deleteLog(logId) {
+  await runTx(['logs'], 'readwrite', (tx) => {
+    tx.objectStore('logs').delete(logId);
+  });
+}
+
+export async function saveMeta(key, value) {
+  await runTx(['meta'], 'readwrite', (tx) => {
+    tx.objectStore('meta').put({ key, value });
+  });
+}
+
+/**
+ * 导出完整备份对象
+ */
+export async function exportBackupJSON() {
+  const data = await getAllData();
+  return JSON.stringify({
+    app: 'item-cost-pwa',
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    categories: data.categories,
+    items: data.items,
+    logs: data.logs
+  }, null, 2);
+}
+
+/**
+ * 导入备份 JSON
+ * @param {string} jsonText
+ * @param {'replace'|'merge'} mode
+ */
+export async function importBackupJSON(jsonText, mode = 'replace') {
+  const parsed = JSON.parse(jsonText);
+  if (!parsed || !Array.isArray(parsed.items) || !Array.isArray(parsed.logs)) {
+    throw new Error('备份文件格式不正确，缺少 items 或 logs 数据');
+  }
+  await runTx(['items', 'logs', 'meta'], 'readwrite', (tx) => {
+    const itemStore = tx.objectStore('items');
+    const logStore = tx.objectStore('logs');
+    const metaStore = tx.objectStore('meta');
+    if (mode === 'replace') {
+      itemStore.clear();
+      logStore.clear();
+    }
+    for (const item of parsed.items) {
+      if (item && item.id && item.name) itemStore.put(item);
+    }
+    for (const log of parsed.logs) {
+      if (log && log.id && log.itemId) logStore.put(log);
+    }
+    if (Array.isArray(parsed.categories) && parsed.categories.length > 0) {
+      metaStore.put({ key: 'categories', value: parsed.categories });
+    }
+  });
+  return { items: parsed.items.length, logs: parsed.logs.length };
+}
+
+/**
+ * 前端压缩图片为轻量 JPEG DataURL（最大边 560px，约 35KB）
+ */
+export function compressImageFile(file, maxSize = 560, quality = 0.78) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('读取图片失败'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('解析图片失败'));
+      img.onload = () => {
+        let { width, height } = img;
+        if (width > maxSize || height > maxSize) {
+          if (width >= height) {
+            height = Math.round((height * maxSize) / width);
+            width = maxSize;
+          } else {
+            width = Math.round((width * maxSize) / height);
+            height = maxSize;
+          }
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(img, 0, 0, width, height);
+        resolve(canvas.toDataURL('image/jpeg', quality));
+      };
+      img.src = reader.result;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+/**
+ * 加载演示数据（空状态体验用）
+ */
+export async function seedSampleData() {
+  const today = new Date();
+  const daysAgo = (n) => {
+    const d = new Date(today);
+    d.setDate(d.getDate() - n);
+    return getTodayStr(d);
+  };
+
+  const daysOffset = (n) => {
+    const d = new Date(today);
+    d.setDate(d.getDate() + n);
+    return getTodayStr(d);
+  };
+
+  const i1 = genId('item');
+  const i2 = genId('item');
+  const i3 = genId('item');
+  const i4 = genId('item');
+  const i5 = genId('item');
+  const i6 = genId('item');
+
+  const sampleItems = [
+    {
+      id: i1,
+      name: '维生素D3软胶囊 (60粒)',
+      price: 120,
+      priceType: 'exact',
+      purchaseDate: daysAgo(45),
+      startDate: daysAgo(40),
+      datePrecision: 'exact',
+      mode: 'count',
+      unit: '粒',
+      totalQuantity: 60,
+      defaultStep: 2,
+      initialUsage: 0,
+      expiryDate: daysOffset(18),
+      paoMonths: 0,
+      category: '药品',
+      emoji: '💊',
+      photo: '',
+      targetCost: 0,
+      status: 'active',
+      resalePrice: 0,
+      endDate: '',
+      note: '每天随餐吃 2 粒，临期提醒示例',
+      createdAt: Date.now() - 6000
+    },
+    {
+      id: i2,
+      name: '补水面膜 (20张装)',
+      price: 160,
+      priceType: 'exact',
+      purchaseDate: daysAgo(50),
+      startDate: daysAgo(48),
+      datePrecision: 'exact',
+      mode: 'count',
+      unit: '张',
+      totalQuantity: 20,
+      defaultStep: 1,
+      initialUsage: 0,
+      expiryDate: daysOffset(120),
+      paoMonths: 0,
+      category: '美护',
+      emoji: '🧴',
+      photo: '',
+      targetCost: 0,
+      status: 'active',
+      resalePrice: 0,
+      endDate: '',
+      note: '每周敷 2 张',
+      createdAt: Date.now() - 5000
+    },
+    {
+      id: i3,
+      name: '降噪头戴耳机',
+      price: 1599,
+      priceType: 'exact',
+      purchaseDate: daysAgo(90),
+      startDate: daysAgo(90),
+      datePrecision: 'exact',
+      mode: 'duration',
+      unit: '小时',
+      initialUsage: 0,
+      category: '数码',
+      emoji: '🎧',
+      photo: '',
+      targetCost: 15,
+      status: 'active',
+      resalePrice: 0,
+      endDate: '',
+      note: '通勤和工作时戴',
+      createdAt: Date.now() - 4000
+    },
+    {
+      id: i4,
+      name: '旧羊绒大衣（存量旧物）',
+      price: 1200,
+      priceType: 'estimate',
+      purchaseDate: '',
+      startDate: '',
+      datePrecision: 'year',
+      fuzzyDate: String(today.getFullYear() - 2),
+      mode: 'count',
+      unit: '穿',
+      totalQuantity: 0,
+      defaultStep: 1,
+      initialUsage: 35,
+      category: '服饰',
+      emoji: '🧥',
+      photo: '',
+      targetCost: 25,
+      status: 'active',
+      resalePrice: 0,
+      endDate: '',
+      note: '大概两年前买的，建档前已穿约 35 次',
+      createdAt: Date.now() - 3000
+    },
+    {
+      id: i5,
+      name: '主力智能手机',
+      price: 5499,
+      priceType: 'exact',
+      purchaseDate: daysAgo(420),
+      startDate: daysAgo(420),
+      datePrecision: 'exact',
+      mode: 'days',
+      unit: '天',
+      category: '数码',
+      emoji: '📱',
+      photo: '',
+      targetCost: 10,
+      status: 'active',
+      resalePrice: 0,
+      endDate: '',
+      note: '每天必用，自动按天计算',
+      createdAt: Date.now() - 2000
+    },
+    {
+      id: i6,
+      name: '缓震慢跑鞋',
+      price: 680,
+      priceType: 'exact',
+      purchaseDate: daysAgo(210),
+      startDate: daysAgo(200),
+      datePrecision: 'exact',
+      mode: 'count',
+      unit: '次',
+      category: '运动',
+      emoji: '👟',
+      photo: '',
+      targetCost: 15,
+      status: 'used_up',
+      resalePrice: 0,
+      endDate: daysAgo(8),
+      note: '鞋底磨平退役',
+      createdAt: Date.now() - 1000
+    }
+  ];
+
+  const sampleLogs = [
+    { id: genId('log'), itemId: i1, date: daysAgo(20), amount: 2, note: '午饭后', createdAt: Date.now() - 950 },
+    { id: genId('log'), itemId: i1, date: daysAgo(25), amount: 2, note: '', createdAt: Date.now() - 940 },
+    { id: genId('log'), itemId: i1, date: daysAgo(32), amount: 10, note: '前期补录', createdAt: Date.now() - 930 },
+    { id: genId('log'), itemId: i2, date: daysAgo(0), amount: 1, note: '睡前补水', createdAt: Date.now() - 920 },
+    { id: genId('log'), itemId: i2, date: daysAgo(3), amount: 1, note: '', createdAt: Date.now() - 910 },
+    { id: genId('log'), itemId: i2, date: daysAgo(6), amount: 1, note: '', createdAt: Date.now() - 900 },
+    { id: genId('log'), itemId: i2, date: daysAgo(9), amount: 1, note: '', createdAt: Date.now() - 890 },
+    { id: genId('log'), itemId: i2, date: daysAgo(12), amount: 1, note: '', createdAt: Date.now() - 880 },
+    { id: genId('log'), itemId: i2, date: daysAgo(15), amount: 1, note: '', createdAt: Date.now() - 870 },
+    { id: genId('log'), itemId: i2, date: daysAgo(18), amount: 1, note: '', createdAt: Date.now() - 860 },
+    { id: genId('log'), itemId: i2, date: daysAgo(22), amount: 1, note: '', createdAt: Date.now() - 850 },
+    { id: genId('log'), itemId: i3, date: daysAgo(1), amount: 90, note: '写文档降噪', createdAt: Date.now() - 800 },
+    { id: genId('log'), itemId: i3, date: daysAgo(3), amount: 120, note: '通勤听播客', createdAt: Date.now() - 750 },
+    { id: genId('log'), itemId: i3, date: daysAgo(6), amount: 150, note: '咖啡厅办公', createdAt: Date.now() - 700 },
+    { id: genId('log'), itemId: i4, date: daysAgo(36), amount: 1, note: '降温穿了一次', createdAt: Date.now() - 600 },
+    { id: genId('log'), itemId: i6, date: daysAgo(8), amount: 52, note: '累计跑步 52 次退役', createdAt: Date.now() - 200 }
+  ];
+
+  await runTx(['items', 'logs'], 'readwrite', (tx) => {
+    const iStore = tx.objectStore('items');
+    const lStore = tx.objectStore('logs');
+    sampleItems.forEach((it) => iStore.put(it));
+    sampleLogs.forEach((lg) => lStore.put(lg));
+  });
+}

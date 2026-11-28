@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <title>成本、余量、保质期与旧物算法单元测试</title>
+</head>
+<body>
+  <pre id="out">Running...</pre>
+  <script type="module">
+    import {
+      diffDays,
+      addMonths,
+      computeItemMetrics,
+      buildMonthCalendar,
+      computeGlobalStats,
+      formatDuration,
+      formatClock
+    } from '../js/calc.js';
+
+    const results = [];
+    function assert(name, cond, detail = '') {
+      results.push({ name, pass: Boolean(cond), detail });
+      if (!cond) console.error('FAIL:', name, detail);
+    }
+
+    // 1. 日期差与加月
+    assert('同一天 diffDays === 0', diffDays('2026-01-01', '2026-01-01') === 0);
+    assert('跨平年 2 月 diffDays === 28', diffDays('2026-02-01', '2026-03-01') === 28);
+    assert('跨闰年 2 月 diffDays === 29', diffDays('2024-02-01', '2024-03-01') === 29);
+    assert('PAO 加 6 个月推算正确', addMonths('2026-01-15', 6) === '2026-07-15');
+
+    // 2. 按次物品 + 转卖回血 + 囤货延后启用
+    const shoe = {
+      id: 's1', name: '跑鞋', price: 1000, priceType: 'exact',
+      purchaseDate: '2026-01-01', startDate: '2026-01-11', datePrecision: 'exact',
+      mode: 'count', unit: '次', targetCost: 20, status: 'sold', resalePrice: 200, endDate: '2026-01-30'
+    };
+    const shoeLogs = [
+      { id: 'l1', itemId: 's1', date: '2026-01-12', amount: 1 },
+      { id: 'l2', itemId: 's1', date: '2026-01-12', amount: 1 },
+      { id: 'l3', itemId: 's1', date: '2026-01-20', amount: 2 }
+    ];
+    const m1 = computeItemMetrics(shoe, shoeLogs, '2026-05-01');
+    assert('净成本 = 800 且持有天数锁定 20 天', m1.netCost === 800 && m1.holdingDays === 20 && m1.dailyCost === 40);
+    assert('已退役状态标签正确', m1.activity.code === 'retired' && m1.activity.label.includes('已转卖'));
+    assert('去重实际使用天数 = 2，使用日均 = 400', m1.usedDays === 2 && m1.usedDayCost === 400);
+
+    // 3. 定量消耗品（药品 60 粒，每次 2 粒，临期 + PAO 取较早者）
+    const med = {
+      id: 'm1', name: '维生素D3', price: 120, priceType: 'exact',
+      purchaseDate: '2026-01-01', startDate: '2026-01-01', datePrecision: 'exact',
+      mode: 'count', unit: '粒', totalQuantity: 60, defaultStep: 2,
+      expiryDate: '2026-12-31', paoMonths: 3, // 2026-04-01 早于 2026-12-31
+      status: 'active'
+    };
+    const medLogs = [
+      { id: 'ml1', itemId: 'm1', date: '2026-03-01', amount: 10 },
+      { id: 'ml2', itemId: 'm1', date: '2026-03-05', amount: 2 }
+    ];
+    const mMed = computeItemMetrics(med, medLogs, '2026-03-20'); // 距 2026-04-01 剩 12 天；上次用是 15 天前
+    assert('药品剩余 48/60 粒，基准单价 ¥2/粒', mMed.consumable && mMed.consumable.remaining === 48 && mMed.consumable.baseUnitPrice === 2);
+    assert('保质期取 PAO 较早者 2026-04-01 且触发临期', mMed.expiry && mMed.expiry.date === '2026-04-01' && mMed.expiry.status === 'expiring' && mMed.expiry.daysLeft === 12);
+    assert('15 天未用触发「较少使用」', mMed.activity.code === 'low' && mMed.activity.label === '较少使用', JSON.stringify(mMed.activity));
+
+    // 4. 经常使用判定（近 30 天用 8 天以上且近 7 天用过）
+    const mask = {
+      id: 'mk1', name: '面膜', price: 100, priceType: 'exact',
+      purchaseDate: '2026-02-01', startDate: '2026-02-01', datePrecision: 'exact',
+      mode: 'count', unit: '张', totalQuantity: 10, defaultStep: 1, status: 'active'
+    };
+    const maskLogs = Array.from({ length: 10 }, (_, i) => ({
+      id: `mkl${i}`, itemId: 'mk1', date: `2026-03-${String(i + 1).padStart(2, '0')}`, amount: 1
+    }));
+    const mMask = computeItemMetrics(mask, maskLogs, '2026-03-12');
+    assert('高频打卡触发「经常使用」', mMask.activity.code === 'frequent' && mMask.activity.label === '经常使用', JSON.stringify(mMask.activity));
+    assert('10/10 张用完触发 isDepleted', mMask.consumable && mMask.consumable.remaining === 0 && mMask.consumable.isDepleted === true);
+
+    // 5. 存量旧物：模糊年份 + 估算价 + 建档前历史已用基数 + 超过 30 天未用触发闲置吃灰
+    const coat = {
+      id: 'c1', name: '旧大衣', price: 1000, priceType: 'estimate',
+      datePrecision: 'year', fuzzyDate: '2024',
+      mode: 'count', unit: '穿', initialUsage: 40, status: 'active'
+    };
+    const coatLogs = [{ id: 'cl1', itemId: 'c1', date: '2026-01-10', amount: 10 }];
+    const mCoat = computeItemMetrics(coat, coatLogs, '2026-03-20'); // 69 天前用过
+    assert('模糊年份 2024 取年中 2024-07-01 且标估算', mCoat.effectiveStart === '2024-07-01' && mCoat.isDailyEstimate === true && mCoat.isLegacy === true);
+    assert('历史基数 40 + 流水 10 = 50 穿，单穿 20 元', mCoat.totalAmount === 50 && mCoat.unitCost === 20 && mCoat.isUnitEstimate === true);
+    assert('超过 30 天未用触发「闲置吃灰」', mCoat.activity.code === 'idle' && mCoat.activity.label === '闲置吃灰');
+
+    // 6. 完全忘记日期 + 忘记价格 / 赠品
+    const mystery = {
+      id: 'u1', name: '老耳机', price: 500, priceType: 'exact',
+      datePrecision: 'unknown', mode: 'count', unit: '次', status: 'active'
+    };
+    const mMys = computeItemMetrics(mystery, [{ id: 'ul1', itemId: 'u1', date: '2026-03-19', amount: 5 }], '2026-03-20');
+    assert('忘记日期时不强算日均但可算单次成本 ¥100', mMys.dailyCost === null && mMys.holdingDays === null && mMys.unitCost === 100);
+
+    const gift = {
+      id: 'g1', name: '朋友送的杯子', price: 0, priceType: 'gift',
+      datePrecision: 'exact', purchaseDate: '2026-03-01', mode: 'days', status: 'active'
+    };
+    const noPrice = {
+      id: 'np1', name: '忘价台灯', price: null, priceType: 'unknown',
+      datePrecision: 'exact', purchaseDate: '2026-03-01', mode: 'days', status: 'active'
+    };
+    const mGift = computeItemMetrics(gift, [], '2026-03-20');
+    const mNoPrice = computeItemMetrics(noPrice, [], '2026-03-20');
+    assert('赠品净成本 0、忘价净成本 null', mGift.netCost === 0 && mGift.isLegacy === true && mNoPrice.netCost === null && mNoPrice.dailyCost === null);
+
+    // 7. 全局统计与「仅看精准记录」开关
+    const allStats = computeGlobalStats([med, coat, mystery, gift, noPrice], [...medLogs, ...coatLogs], '2026-03-20', { exactOnly: false });
+    const exactStats = computeGlobalStats([med, coat, mystery, gift, noPrice], [...medLogs, ...coatLogs], '2026-03-20', { exactOnly: true });
+    assert('全局精准开关排除旧物/忘日期/赠品/忘价，只留 med 1 件', exactStats.totalCount === 1 && allStats.totalCount === 5);
+    assert('全局预警统计准确识别 1 临期、1+ 闲置', allStats.expiryAlertCount === 1 && allStats.idleCount >= 1);
+
+    // 8. 日历与格式化
+    const cal = buildMonthCalendar(shoeLogs, 2026, 1);
+    const jan12 = cal.find((c) => !c.empty && c.dateStr === '2026-01-12');
+    assert('月历聚合与时间格式化正确', jan12 && jan12.total === 2 && formatDuration(95) === '1 小时 35 分' && formatClock(65000) === '01:05');
+
+    const passed = results.filter((r) => r.pass).length;
+    const summary = `TESTS_RESULT: ${passed}/${results.length} PASSED\n` +
+      results.map((r) => `${r.pass ? 'PASS' : 'FAIL'} - ${r.name}${r.detail !== '' ? ` (${r.detail})` : ''}`).join('\n');
+    document.getElementById('out').textContent = summary;
+    document.title = passed === results.length ? 'ALL_PASSED' : 'HAS_FAILURE';
+  </script>
+</body>
+</html>
