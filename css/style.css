@@ -173,16 +173,84 @@ button:active {
   to { transform: rotate(360deg); }
 }
 
-/* 顶部导航栏（无缝融合 iOS 刘海/灵动岛安全区） */
+/* 顶部导航栏（v5.2：配合 iOS black-translucent 全屏通顶，深色纯黑通顶 / 浅色品牌蓝通顶确保白色状态栏清晰） */
 .top-bar {
   position: sticky;
   top: 0;
   z-index: 20;
-  background: var(--glass);
+  background: linear-gradient(135deg, #007AFF 0%, #248CFF 100%);
+  color: #FFFFFF;
+  padding: calc(var(--safe-top) + 10px) 16px 11px;
+  border-bottom: none;
+  box-shadow: 0 2px 12px rgba(0, 122, 255, 0.18);
+}
+
+.top-bar .top-bar-back {
+  color: #FFFFFF;
+}
+
+.top-bar .icon-btn {
+  background: rgba(255, 255, 255, 0.2);
+  border-color: rgba(255, 255, 255, 0.22);
+  color: #FFFFFF;
+  box-shadow: none;
+}
+
+.top-bar .icon-btn.primary {
+  background: #FFFFFF;
+  color: #007AFF;
+}
+
+.top-bar .btn-quick.neutral {
+  background: rgba(255, 255, 255, 0.22);
+  color: #FFFFFF;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .top-bar {
+    background: rgba(12, 12, 14, 0.88);
+    backdrop-filter: blur(22px);
+    -webkit-backdrop-filter: blur(22px);
+    color: var(--text);
+    border-bottom: 0.5px solid var(--separator);
+    box-shadow: none;
+  }
+  :root:not([data-theme="light"]) .top-bar .top-bar-back {
+    color: var(--blue);
+  }
+  :root:not([data-theme="light"]) .top-bar .icon-btn {
+    background: var(--bg-elevated);
+    border-color: var(--separator);
+    color: var(--text);
+  }
+  :root:not([data-theme="light"]) .top-bar .icon-btn.primary {
+    background: var(--blue);
+    color: #FFFFFF;
+  }
+}
+
+:root[data-theme="dark"] .top-bar {
+  background: rgba(12, 12, 14, 0.88);
   backdrop-filter: blur(22px);
   -webkit-backdrop-filter: blur(22px);
-  padding: calc(var(--safe-top) + 10px) 16px 10px;
+  color: var(--text);
   border-bottom: 0.5px solid var(--separator);
+  box-shadow: none;
+}
+
+:root[data-theme="dark"] .top-bar .top-bar-back {
+  color: var(--blue);
+}
+
+:root[data-theme="dark"] .top-bar .icon-btn {
+  background: var(--bg-elevated);
+  border-color: var(--separator);
+  color: var(--text);
+}
+
+:root[data-theme="dark"] .top-bar .icon-btn.primary {
+  background: var(--blue);
+  color: #FFFFFF;
 }
 
 .top-bar-row {
@@ -1964,6 +2032,27 @@ button:active {
 
   .top-bar {
     padding: calc(var(--safe-top) + 14px) 26px 12px;
+    background: var(--glass) !important;
+    backdrop-filter: blur(22px);
+    -webkit-backdrop-filter: blur(22px);
+    color: var(--text) !important;
+    border-bottom: 0.5px solid var(--separator) !important;
+    box-shadow: none !important;
+  }
+
+  .top-bar .top-bar-back {
+    color: var(--blue) !important;
+  }
+
+  .top-bar .icon-btn {
+    background: var(--bg-elevated) !important;
+    border-color: var(--separator) !important;
+    color: var(--text) !important;
+  }
+
+  .top-bar .icon-btn.primary {
+    background: var(--blue) !important;
+    color: #FFFFFF !important;
   }
 
   .page-title {

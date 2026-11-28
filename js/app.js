@@ -96,10 +96,11 @@ function applyTheme(theme) {
   const sysDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
   const isDark = theme === 'dark' || (theme === 'auto' && sysDark);
   const bg = isDark ? '#000000' : '#F2F2F7';
+  const barBg = isDark ? '#000000' : (window.innerWidth < 768 ? '#007AFF' : '#F2F2F7');
   document.documentElement.style.colorScheme = isDark ? 'dark' : 'light';
   document.documentElement.style.backgroundColor = bg;
   const metaTheme = document.getElementById('meta-theme-color');
-  if (metaTheme) metaTheme.setAttribute('content', bg);
+  if (metaTheme) metaTheme.setAttribute('content', barBg);
 }
 
 if (window.matchMedia) {

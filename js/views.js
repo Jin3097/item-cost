@@ -18,7 +18,7 @@ import { getSyncConfig } from './sync.js';
 import { getAIConfig, AI_PRESETS } from './ai_parser.js';
 import { esc } from './modals.js';
 
-export const APP_VERSION = 'v5.1';
+export const APP_VERSION = 'v5.2';
 
 /**
  * 平板 / 桌面端 iPadOS 风格固定侧边栏（< 768px 自动隐藏）

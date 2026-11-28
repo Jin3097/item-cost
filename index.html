@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#F2F2F7" id="meta-theme-color" />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
-  <meta name="apple-mobile-web-app-status-bar-style" content="default" id="meta-ios-bar" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" id="meta-ios-bar" />
   <meta name="apple-mobile-web-app-title" content="物尽其用" />
   <title>物尽其用 · 物品成本记</title>
   <link rel="manifest" href="./manifest.webmanifest" />
@@ -24,9 +24,10 @@
         }
         document.documentElement.style.colorScheme = isDark ? 'dark' : 'light';
         var bg = isDark ? '#000000' : '#F2F2F7';
+        var barBg = isDark ? '#000000' : (window.innerWidth < 768 ? '#007AFF' : '#F2F2F7');
         document.documentElement.style.backgroundColor = bg;
         var meta = document.getElementById('meta-theme-color');
-        if (meta) meta.setAttribute('content', bg);
+        if (meta) meta.setAttribute('content', barBg);
       } catch (e) {}
     })();
   </script>
