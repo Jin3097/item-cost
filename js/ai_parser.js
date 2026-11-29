@@ -4,7 +4,8 @@ import { getTodayStr } from './calc.js';
 const AI_CFG_KEY = 'item_cost_ai_cfg_v1';
 
 export const AI_PRESETS = {
-  deepseek: { label: 'DeepSeek', baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat', protocol: 'openai' },
+  deepseek: { label: 'DeepSeek V4.1 Flash', baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-flash', protocol: 'openai' },
+  deepseek_pro: { label: 'DeepSeek V4 Pro', baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-v4-pro', protocol: 'openai' },
   qwen: { label: '通义千问 (兼容模式)', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'qwen-vl-plus', protocol: 'openai' },
   siliconflow: { label: '硅基流动 SiliconFlow', baseUrl: 'https://api.siliconflow.cn/v1', model: 'Qwen/Qwen2.5-VL-72B-Instruct', protocol: 'openai' },
   gemini: { label: 'Google Gemini', baseUrl: 'https://generativelanguage.googleapis.com/v1beta', model: 'gemini-2.5-flash', protocol: 'gemini' },
@@ -255,7 +256,16 @@ export async function parseWithAI({ text = '', imageDataUrl = '', categories = [
         messages: [{ role: 'user', content: userContent }]
       })
     });
-    if (!res.ok) throw new Error(`AI 接口请求失败 (${res.status})，请检查 Base URL、模型名与 API Key`);
+    if (!res.ok) {
+      const errBody = await res.text().catch(() => '');
+      let detail = '';
+      try {
+        detail = JSON.parse(errBody)?.error?.message || '';
+      } catch {
+        detail = errBody.slice(0, 80);
+      }
+      throw new Error(`AI 接口请求失败 (${res.status})${detail ? `：${detail}` : '，请检查 Base URL、模型名与 API Key'}`);
+    }
     const json = await res.json();
     contentText = json?.choices?.[0]?.message?.content || '';
   }

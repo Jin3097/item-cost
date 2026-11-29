@@ -144,7 +144,7 @@ export function openAIConfigModal({ onSaved }) {
       <div class="field">
         <label>模型名称 (Model)</label>
         <input name="model" type="text" required value="${esc(cfg.model)}" />
-        <span class="field-hint">如需拍照识图，请选支持视觉的模型（如 gemini-2.5-flash、qwen-vl-plus、gpt-4o-mini）。</span>
+        <span class="field-hint">如需拍照识图，请选支持视觉的模型（如 deepseek-flash、deepseek-v4-pro、qwen-vl-plus、gemini-2.5-flash）。</span>
       </div>
 
       <div class="field">
