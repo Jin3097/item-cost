@@ -1013,37 +1013,63 @@ export function openFinishModal({ item, metrics, onSave }) {
 /**
  * 分类拖拽排序与管理弹窗（支持 iPhone 触摸拖动 + 鼠标拖动 + ↑↓微调 + 改名同步）
  */
-export function openCategoriesModal({ categories, itemCounts = {}, onSave, onRename }) {
+export function openCategoriesModal({ categories, itemCounts = {}, onChange, onRename }) {
   let list = [...categories];
   const counts = { ...itemCounts };
-  const renamePairs = []; // [{ from, to }]
+  let pendingDeleteIdx = null;
+  let statusMsg = '支持删除任意默认分类；每次增删、改名或拖动排序会自动保存。';
 
-  const renderInner = () => `
-    <div class="form-stack" id="cat-manager-root">
-      <div style="display:flex;gap:8px;">
-        <input id="new-cat-input" type="text" maxlength="10" placeholder="输入新小分类，如：裤子、鞋子、帽子" style="flex:1;height:42px;background:var(--bg-secondary);border:none;border-radius:12px;padding:0 12px;outline:none;" />
-        <button type="button" id="add-cat-btn" class="btn-primary" style="height:42px;padding:0 16px;">添加</button>
-      </div>
-      <div class="field-hint">按住左侧「⋮⋮」手柄上下拖动即可调整顺序（支持手机触摸），点击分类名可重命名。</div>
-      <div class="cat-sort-list" id="cat-sort-list">
-        ${list.map((c, idx) => `
-          <div class="cat-sort-item" data-idx="${idx}" data-cat="${esc(c)}">
-            <span class="cat-drag-handle" data-drag-handle="1" aria-label="拖动排序">${icon('grip', 18)}</span>
-            <button type="button" class="cat-name-btn" data-rename-idx="${idx}">
-              <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(c)}</span>
-              <span class="badge badge-gray">${counts[c] || 0} 件</span>
-            </button>
-            <div style="display:flex;align-items:center;gap:4px;">
-              <button type="button" class="btn-quick neutral" style="padding:4px 7px;font-size:12px;" data-move-up="${idx}" ${idx === 0 ? 'disabled style="opacity:0.35;padding:4px 7px;font-size:12px;"' : ''}>↑</button>
-              <button type="button" class="btn-quick neutral" style="padding:4px 7px;font-size:12px;" data-move-down="${idx}" ${idx === list.length - 1 ? 'disabled style="opacity:0.35;padding:4px 7px;font-size:12px;"' : ''}>↓</button>
-              ${list.length > 1 ? `<button type="button" class="btn-quick danger" style="padding:4px 7px;" data-del-idx="${idx}" aria-label="删除">${icon('close', 13)}</button>` : ''}
-            </div>
+  const renderInner = () => {
+    let migrateBoxHtml = '';
+    if (pendingDeleteIdx !== null && list[pendingDeleteIdx]) {
+      const delName = list[pendingDeleteIdx];
+      const delCount = counts[delName] || 0;
+      const targets = list.filter((_, i) => i !== pendingDeleteIdx);
+      const defaultTarget = targets.includes('其他') ? '其他' : (targets[0] || '');
+      migrateBoxHtml = `
+        <div class="form-section-box" id="cat-migrate-box" style="border:1.5px solid var(--orange);background:var(--orange-soft);">
+          <div style="font-size:13px;font-weight:600;color:var(--text);">
+            「${esc(delName)}」下还有 ${delCount} 件物品，删除后自动迁移到：
           </div>
-        `).join('')}
+          <div style="display:flex;gap:8px;align-items:center;margin-top:8px;">
+            <select id="cat-migrate-target" style="flex:1;height:38px;border-radius:10px;border:none;background:var(--bg-elevated);padding:0 10px;font-size:14px;">
+              ${targets.map((t) => `<option value="${esc(t)}" ${t === defaultTarget ? 'selected' : ''}>${esc(t)}</option>`).join('')}
+            </select>
+            <button type="button" id="cat-migrate-confirm" class="btn-quick danger" style="height:38px;padding:0 12px;font-size:13px;">确认删除</button>
+            <button type="button" id="cat-migrate-cancel" class="btn-quick neutral" style="height:38px;padding:0 10px;font-size:13px;">取消</button>
+          </div>
+        </div>
+      `;
+    }
+
+    return `
+      <div class="form-stack" id="cat-manager-root">
+        <div style="display:flex;gap:8px;">
+          <input id="new-cat-input" type="text" maxlength="10" placeholder="输入新小分类，如：裤子、鞋子、帽子" style="flex:1;height:42px;background:var(--bg-secondary);border:none;border-radius:12px;padding:0 12px;outline:none;" />
+          <button type="button" id="add-cat-btn" class="btn-primary" style="height:42px;padding:0 16px;">添加</button>
+        </div>
+        <div class="field-hint" id="cat-status-hint">${esc(statusMsg)}</div>
+        ${migrateBoxHtml}
+        <div class="cat-sort-list" id="cat-sort-list">
+          ${list.map((c, idx) => `
+            <div class="cat-sort-item" data-idx="${idx}" data-cat="${esc(c)}">
+              <span class="cat-drag-handle" data-drag-handle="1" aria-label="拖动排序">${icon('grip', 18)}</span>
+              <button type="button" class="cat-name-btn" data-rename-idx="${idx}">
+                <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(c)}</span>
+                <span class="badge badge-gray">${counts[c] || 0} 件</span>
+              </button>
+              <div style="display:flex;align-items:center;gap:4px;">
+                <button type="button" class="btn-quick neutral" style="padding:4px 7px;font-size:12px;" data-move-up="${idx}" ${idx === 0 ? 'disabled style="opacity:0.35;padding:4px 7px;font-size:12px;"' : ''}>↑</button>
+                <button type="button" class="btn-quick neutral" style="padding:4px 7px;font-size:12px;" data-move-down="${idx}" ${idx === list.length - 1 ? 'disabled style="opacity:0.35;padding:4px 7px;font-size:12px;"' : ''}>↓</button>
+                ${list.length > 1 ? `<button type="button" class="btn-quick danger" style="padding:4px 7px;" data-del-idx="${idx}" aria-label="删除">${icon('close', 13)}</button>` : ''}
+              </div>
+            </div>
+          `).join('')}
+        </div>
+        <button type="button" id="close-cats-btn" class="btn-primary full-width">完成</button>
       </div>
-      <button type="button" id="save-cats-btn" class="btn-primary full-width">保存顺序与分类</button>
-    </div>
-  `;
+    `;
+  };
 
   const bind = (sheet) => {
     const rootEl = sheet.querySelector('#cat-manager-root');
@@ -1054,7 +1080,13 @@ export function openCategoriesModal({ categories, itemCounts = {}, onSave, onRen
       bind(sheet);
     };
 
-    const addCat = () => {
+    const persistNow = async (tipText) => {
+      statusMsg = tipText || '已自动保存 ✓';
+      if (onChange) await onChange([...list]);
+      rerender();
+    };
+
+    const addCat = async () => {
       const input = sheet.querySelector('#new-cat-input');
       const val = input.value.trim();
       if (!val) return;
@@ -1062,25 +1094,46 @@ export function openCategoriesModal({ categories, itemCounts = {}, onSave, onRen
         alert('该分类已经存在');
         return;
       }
+      pendingDeleteIdx = null;
       list.push(val);
-      rerender();
+      await persistNow(`已添加「${val}」并自动保存 ✓`);
     };
 
     sheet.querySelector('#add-cat-btn').addEventListener('click', addCat);
     sheet.querySelector('#new-cat-input').addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') {
+      if (e.key === 'Enter' && !e.isComposing) {
         e.preventDefault();
         addCat();
       }
     });
 
-    listEl.addEventListener('click', (e) => {
+    sheet.querySelector('#cat-migrate-cancel')?.addEventListener('click', () => {
+      pendingDeleteIdx = null;
+      rerender();
+    });
+
+    sheet.querySelector('#cat-migrate-confirm')?.addEventListener('click', async () => {
+      if (pendingDeleteIdx === null || !list[pendingDeleteIdx]) return;
+      const oldName = list[pendingDeleteIdx];
+      const targetName = sheet.querySelector('#cat-migrate-target')?.value;
+      if (!targetName || targetName === oldName) return;
+      const movedCount = counts[oldName] || 0;
+      if (onRename) await onRename(oldName, targetName);
+      counts[targetName] = (counts[targetName] || 0) + movedCount;
+      delete counts[oldName];
+      list.splice(pendingDeleteIdx, 1);
+      pendingDeleteIdx = null;
+      await persistNow(`已删除「${oldName}」，${movedCount} 件物品已迁至「${targetName}」 ✓`);
+    });
+
+    listEl.addEventListener('click', async (e) => {
       const up = e.target.closest('[data-move-up]');
       if (up) {
         const i = Number(up.dataset.moveUp);
         if (i > 0) {
+          pendingDeleteIdx = null;
           [list[i - 1], list[i]] = [list[i], list[i - 1]];
-          rerender();
+          await persistNow('排序已自动保存 ✓');
         }
         return;
       }
@@ -1088,16 +1141,32 @@ export function openCategoriesModal({ categories, itemCounts = {}, onSave, onRen
       if (down) {
         const i = Number(down.dataset.moveDown);
         if (i < list.length - 1) {
+          pendingDeleteIdx = null;
           [list[i + 1], list[i]] = [list[i], list[i + 1]];
-          rerender();
+          await persistNow('排序已自动保存 ✓');
         }
         return;
       }
       const del = e.target.closest('[data-del-idx]');
       if (del) {
+        if (list.length <= 1) {
+          alert('至少需要保留 1 个分类');
+          return;
+        }
         const i = Number(del.dataset.delIdx);
+        const delName = list[i];
+        const cnt = counts[delName] || 0;
+        if (cnt > 0) {
+          pendingDeleteIdx = i;
+          rerender();
+          sheet.querySelector('#cat-migrate-box')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+          return;
+        }
+        pendingDeleteIdx = null;
         list.splice(i, 1);
-        rerender();
+        const fallbackTarget = list.includes('其他') ? '其他' : list[0];
+        if (onRename && fallbackTarget) await onRename(delName, fallbackTarget);
+        await persistNow(`已删除分类「${delName}」并自动保存 ✓`);
         return;
       }
       const ren = e.target.closest('[data-rename-idx]');
@@ -1112,10 +1181,12 @@ export function openCategoriesModal({ categories, itemCounts = {}, onSave, onRen
           alert('已存在同名分类');
           return;
         }
+        pendingDeleteIdx = null;
         list[i] = trimmed;
         counts[trimmed] = counts[oldName] || 0;
-        renamePairs.push({ from: oldName, to: trimmed });
-        rerender();
+        delete counts[oldName];
+        if (onRename) await onRename(oldName, trimmed);
+        await persistNow(`已将「${oldName}」改名为「${trimmed}」并自动保存 ✓`);
       }
     });
 
@@ -1145,15 +1216,16 @@ export function openCategoriesModal({ categories, itemCounts = {}, onSave, onRen
         listEl.appendChild(dragEl);
       };
 
-      const onEnd = () => {
+      const onEnd = async () => {
         if (!dragEl) return;
         dragEl.classList.remove('dragging');
         list = Array.from(listEl.querySelectorAll('.cat-sort-item')).map((el) => el.dataset.cat);
         dragEl = null;
+        pendingDeleteIdx = null;
         window.removeEventListener('pointermove', onMove);
         window.removeEventListener('pointerup', onEnd);
         window.removeEventListener('pointercancel', onEnd);
-        rerender();
+        await persistNow('排序已自动保存 ✓');
       };
 
       window.addEventListener('pointermove', onMove);
@@ -1161,15 +1233,7 @@ export function openCategoriesModal({ categories, itemCounts = {}, onSave, onRen
       window.addEventListener('pointercancel', onEnd);
     });
 
-    sheet.querySelector('#save-cats-btn').addEventListener('click', async () => {
-      if (onRename && renamePairs.length > 0) {
-        for (const pair of renamePairs) {
-          await onRename(pair.from, pair.to);
-        }
-      }
-      await onSave(list);
-      closeModal();
-    });
+    sheet.querySelector('#close-cats-btn').addEventListener('click', closeModal);
   };
 
   mountSheet('分类排序与管理', renderInner(), bind);

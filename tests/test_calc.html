@@ -195,7 +195,15 @@
     };
     const merged = mergeSnapshots(localSnap, remoteSnap, { includePhotos: false });
     const itemA = merged.items.find((x) => x.id === 'a');
-    assert('双向智能合并保留双方新增、取新版本、墓碑防复活且保护本机照片', merged.items.length === 3 && itemA.name === '手机新名' && itemA.photo === 'data:img/local' && !merged.items.some((x) => x.id === 'del1') && merged.categories.includes('数码') && merged.categories.includes('裤子'));
+    assert('双向智能合并保留双方新增、取新版本、墓碑防复活、保护本机照片且分类以最新端为准', merged.items.length === 3 && itemA.name === '手机新名' && itemA.photo === 'data:img/local' && !merged.items.some((x) => x.id === 'del1') && merged.categories.join(',') === '衣服,裤子');
+
+    // 本地删掉默认分类后（metaUpdatedAt 更新），合并云端旧列表时已删分类不得复活
+    const mergedDelCat = mergeSnapshots(
+      { items: [], logs: [], combos: [], wishlist: [], categories: ['数码', '衣服'], customEmojis: [], deletedMap: {}, metaUpdatedAt: nowTs + 5000 },
+      { items: [], logs: [], combos: [], wishlist: [], categories: ['数码', '衣服', '裤子', '鞋子'], customEmojis: [], deletedMap: {}, metaUpdatedAt: nowTs },
+      { includePhotos: true }
+    );
+    assert('云同步删除默认分类后不会复活（以最新修改时间端为准）', mergedDelCat.categories.join(',') === '数码,衣服' && !mergedDelCat.categories.includes('裤子') && !mergedDelCat.categories.includes('鞋子'));
 
     // WebCrypto AES-GCM 端到端加密解密往返验证
     const encText = await encryptPayload(JSON.stringify({ secret: '物尽其用v5' }), 'my-pass-123');

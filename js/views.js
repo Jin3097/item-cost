@@ -18,7 +18,7 @@ import { getSyncConfig, isSyncConfigured } from './sync.js';
 import { getAIConfig, AI_PRESETS } from './ai_parser.js';
 import { esc } from './modals.js';
 
-export const APP_VERSION = 'v5.3';
+export const APP_VERSION = 'v5.4';
 
 /**
  * 平板 / 桌面端 iPadOS 风格固定侧边栏（< 768px 自动隐藏）
@@ -439,27 +439,13 @@ function renderWishlistSection(state) {
   `;
 }
 
-/**
- * 首页：物品列表 / 心愿单 / 网格页
- */
-export function renderItemsPage(state) {
-  const { items, logs, categories, wishlist, filterStatus, filterTag, filterCategory, searchQuery, sortBy, viewMode, activeTimer, syncBusy } = state;
-  const stats = computeGlobalStats(items, logs);
+function filterAndSortItems(state) {
+  const { items, logs, filterStatus, filterTag, filterCategory, searchQuery, sortBy } = state;
   const todayStr = getTodayStr();
-  const timerItem = activeTimer ? items.find((i) => i.id === activeTimer.itemId) : null;
-  const waitingWishCount = wishlist.filter((w) => w.status === 'waiting').length;
-  const syncCfg = getSyncConfig();
-
   const enrichedAll = items.map((item) => ({ item, metrics: computeItemMetrics(item, logs, todayStr) }));
   const statusPool = enrichedAll.filter(({ item }) => (filterStatus === 'active' ? item.status === 'active' : item.status !== 'active'));
 
-  const catCountMap = {};
-  for (const { item } of statusPool) {
-    const c = item.category || '其他';
-    catCountMap[c] = (catCountMap[c] || 0) + 1;
-  }
-
-  let list = statusPool
+  const list = statusPool
     .filter(({ metrics }) => {
       if (filterStatus !== 'active' || filterTag === 'all') return true;
       if (filterTag === 'expiry') return metrics.hasExpiryAlert || metrics.hasWarrantyAlert || metrics.hasRecurringAlert;
@@ -490,6 +476,51 @@ export function renderItemsPage(state) {
     }
     return (b.item.createdAt || 0) - (a.item.createdAt || 0);
   });
+
+  return { statusPool, list };
+}
+
+/**
+ * 局部渲染物品列表容器内容（搜索输入时仅更新此区域，不销毁重建输入框）
+ */
+export function renderItemsListContent(state, precomputedList = null) {
+  const { items, viewMode, activeTimer } = state;
+  const list = precomputedList || filterAndSortItems(state).list;
+  if (list.length > 0) {
+    return viewMode === 'grid'
+      ? `<section class="item-grid">${list.map(({ item, metrics }) => renderGridCard(item, metrics, activeTimer)).join('')}</section>`
+      : `<section class="item-list">${list.map(({ item, metrics }) => renderItemCard(item, metrics, activeTimer)).join('')}</section>`;
+  }
+  return `
+    <section class="empty-state">
+      <div class="empty-emoji">${items.length === 0 ? '🧾' : '🔍'}</div>
+      <h3 class="empty-title">${items.length === 0 ? '还没有记录任何物品' : '没有符合条件的物品'}</h3>
+      <p class="empty-sub">${items.length === 0 ? '支持一句话速录、药品余量、保质期提醒与自动日均计算。' : '试试切换状态、分类或清空搜索词。'}</p>
+      <div style="display:flex;gap:10px;flex-wrap:wrap;justify-content:center;margin-top:4px;">
+        <button type="button" class="btn-primary" data-action="open-add-item">${icon('plus', 16)} 记第一件物品</button>
+        ${items.length === 0 ? `<button type="button" class="btn-secondary" data-action="seed-sample">载入示例数据</button>` : ''}
+      </div>
+    </section>
+  `;
+}
+
+/**
+ * 首页：物品列表 / 心愿单 / 网格页
+ */
+export function renderItemsPage(state) {
+  const { items, logs, categories, wishlist, filterStatus, filterTag, filterCategory, searchQuery, sortBy, viewMode, activeTimer, syncBusy } = state;
+  const stats = computeGlobalStats(items, logs);
+  const timerItem = activeTimer ? items.find((i) => i.id === activeTimer.itemId) : null;
+  const waitingWishCount = wishlist.filter((w) => w.status === 'waiting').length;
+  const syncCfg = getSyncConfig();
+
+  const { statusPool, list } = filterAndSortItems(state);
+
+  const catCountMap = {};
+  for (const { item } of statusPool) {
+    const c = item.category || '其他';
+    catCountMap[c] = (catCountMap[c] || 0) + 1;
+  }
 
   const extraCats = Object.keys(catCountMap).filter((c) => !categories.includes(c));
   const usedCats = ['全部', ...categories, ...extraCats];
@@ -586,7 +617,7 @@ export function renderItemsPage(state) {
         <div class="toolbar-row">
           <div class="search-box">
             ${icon('search', 16)}
-            <input type="search" id="search-input" placeholder="搜索名称、分类、存放位置或备注…" value="${esc(searchQuery)}" />
+            <input type="search" id="search-input" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="搜索名称、分类、存放位置或备注…" value="${esc(searchQuery)}" />
           </div>
           <select class="sort-select" id="sort-select" aria-label="排序方式">
             <option value="newest" ${sortBy === 'newest' ? 'selected' : ''}>最近添加</option>
@@ -612,21 +643,9 @@ export function renderItemsPage(state) {
           </button>
         </div>
 
-        ${list.length > 0 ? (
-          viewMode === 'grid'
-            ? `<section class="item-grid">${list.map(({ item, metrics }) => renderGridCard(item, metrics, activeTimer)).join('')}</section>`
-            : `<section class="item-list">${list.map(({ item, metrics }) => renderItemCard(item, metrics, activeTimer)).join('')}</section>`
-        ) : `
-          <section class="empty-state">
-            <div class="empty-emoji">${items.length === 0 ? '🧾' : '🔍'}</div>
-            <h3 class="empty-title">${items.length === 0 ? '还没有记录任何物品' : '没有符合条件的物品'}</h3>
-            <p class="empty-sub">${items.length === 0 ? '支持一句话速录、药品余量、保质期提醒与自动日均计算。' : '试试切换状态、分类或清空搜索词。'}</p>
-            <div style="display:flex;gap:10px;flex-wrap:wrap;justify-content:center;margin-top:4px;">
-              <button type="button" class="btn-primary" data-action="open-add-item">${icon('plus', 16)} 记第一件物品</button>
-              ${items.length === 0 ? `<button type="button" class="btn-secondary" data-action="seed-sample">载入示例数据</button>` : ''}
-            </div>
-          </section>
-        `}
+        <div id="items-list-container">
+          ${renderItemsListContent(state, list)}
+        </div>
       `}
     </main>
   `;

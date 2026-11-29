@@ -155,19 +155,31 @@ export async function applySyncedSnapshot(snap) {
 }
 
 /**
- * 批量重命名分类（同时更新该分类下的所有已有物品）
+ * 批量重命名或迁移分类（同时更新该分类下的所有已有物品与心愿单）
  */
 export async function renameCategoryForItems(oldName, newName) {
   if (!oldName || !newName || oldName === newName) return;
   const db = await openDB();
-  const tx = db.transaction(['items'], 'readwrite');
-  const store = tx.objectStore('items');
-  const items = await reqToPromise(store.getAll());
+  const tx = db.transaction(['items', 'meta'], 'readwrite');
+  const itemStore = tx.objectStore('items');
+  const metaStore = tx.objectStore('meta');
+  const now = Date.now();
+
+  const items = await reqToPromise(itemStore.getAll());
   for (const it of items) {
     if (it.category === oldName) {
-      store.put({ ...it, category: newName, updatedAt: Date.now() });
+      itemStore.put({ ...it, category: newName, updatedAt: now });
     }
   }
+
+  const wishRow = await reqToPromise(metaStore.get('wishlist'));
+  if (Array.isArray(wishRow?.value) && wishRow.value.some((w) => w.category === oldName)) {
+    const nextWishes = wishRow.value.map((w) => (
+      w.category === oldName ? { ...w, category: newName, updatedAt: now } : w
+    ));
+    metaStore.put({ key: 'wishlist', value: nextWishes });
+  }
+
   await new Promise((resolve, reject) => {
     tx.oncomplete = resolve;
     tx.onerror = () => reject(tx.error);

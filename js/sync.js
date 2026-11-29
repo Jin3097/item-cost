@@ -196,8 +196,24 @@ export function mergeSnapshots(localSnap, remoteSnap, options = {}) {
     return res;
   };
 
+  const cleanUnique = (arr = []) => {
+    const seen = new Set();
+    const res = [];
+    for (const v of arr) {
+      if (!v || seen.has(v)) continue;
+      seen.add(v);
+      res.push(v);
+    }
+    return res;
+  };
+
   const remoteMetaNewer = (Number(remoteSnap?.metaUpdatedAt) || 0) > (Number(localSnap?.metaUpdatedAt) || 0);
-  const categories = mergeList(localSnap?.categories, remoteSnap?.categories, remoteMetaNewer);
+  // 分类列表以最新修改的一端为准，确保删掉的默认分类不会在云同步后被旧端复活
+  const localCats = cleanUnique(localSnap?.categories);
+  const remoteCats = cleanUnique(remoteSnap?.categories);
+  const categories = remoteMetaNewer
+    ? (remoteCats.length > 0 ? remoteCats : localCats)
+    : (localCats.length > 0 ? localCats : remoteCats);
   const customEmojis = mergeList(localSnap?.customEmojis, remoteSnap?.customEmojis, remoteMetaNewer).slice(0, 24);
 
   return {

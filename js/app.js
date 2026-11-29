@@ -40,6 +40,7 @@ import {
 import {
   renderSidebar,
   renderItemsPage,
+  renderItemsListContent,
   renderFootprintPage,
   renderDetailPage,
   renderStatsPage,
@@ -216,10 +217,12 @@ function openCategoryManager() {
         state.filterCategory = newName;
       }
     },
-    onSave: async (cats) => {
+    onChange: async (cats) => {
+      if (state.filterCategory !== '全部' && !cats.includes(state.filterCategory)) {
+        state.filterCategory = '全部';
+      }
       await saveMeta('categories', cats);
       await reloadData(true);
-      showToast('分类顺序与名称已保存');
     }
   });
 }
@@ -276,15 +279,27 @@ function render() {
 function bindDynamicInputs() {
   const searchInput = document.getElementById('search-input');
   if (searchInput) {
-    searchInput.addEventListener('input', (e) => {
-      state.searchQuery = e.target.value;
-      const pos = e.target.selectionStart;
-      render();
-      const next = document.getElementById('search-input');
-      if (next) {
-        next.focus();
-        next.setSelectionRange(pos, pos);
+    let isComposing = false;
+    const applySearch = (val) => {
+      state.searchQuery = val;
+      const listContainer = document.getElementById('items-list-container');
+      if (listContainer) {
+        listContainer.innerHTML = renderItemsListContent(state);
       }
+    };
+    searchInput.addEventListener('compositionstart', () => {
+      isComposing = true;
+    });
+    searchInput.addEventListener('compositionend', (e) => {
+      isComposing = false;
+      applySearch(e.target.value);
+    });
+    searchInput.addEventListener('input', (e) => {
+      if (isComposing || e.isComposing) return;
+      applySearch(e.target.value);
+    });
+    searchInput.addEventListener('search', (e) => {
+      applySearch(e.target.value);
     });
   }
 
