@@ -1,4 +1,4 @@
-// 主应用控制器（v5.0：4 Tab 含足迹页、GitHub Gist 自动/手动云同步、AI 速录、周期续费/耗材更换、回购同款）
+// 主应用控制器（v5.3：4 Tab 含足迹页、Supabase 自动/手动云同步、AI 速录、周期续费/耗材更换、回购同款）
 import {
   genId,
   getAllData,
@@ -18,7 +18,7 @@ import {
 } from './db.js';
 import { computeItemMetrics, formatMoney, formatNum, formatDuration, formatClock, getTodayStr } from './calc.js';
 import { getActiveTimer, startTimer, finishTimer } from './timer.js';
-import { getSyncConfig, syncWithGitHubGist } from './sync.js';
+import { getSyncConfig, isSyncConfigured, syncWithCloud } from './sync.js';
 import {
   openItemFormModal,
   openLogModal,
@@ -164,7 +164,7 @@ function triggerDownload(content, filename, mimeType) {
 }
 
 async function performCloudSync(cfg = getSyncConfig(), mode = 'merge', silent = false) {
-  if (state.syncBusy || !cfg.token) return;
+  if (state.syncBusy || !isSyncConfigured(cfg)) return;
   if (!navigator.onLine) {
     if (!silent) showToast('当前处于离线状态，联网后再试同步');
     return;
@@ -173,7 +173,7 @@ async function performCloudSync(cfg = getSyncConfig(), mode = 'merge', silent = 
   if (!silent) render();
   try {
     const localSnap = await getLocalSnapshot();
-    const res = await syncWithGitHubGist(localSnap, cfg, mode);
+    const res = await syncWithCloud(localSnap, cfg, mode);
     if (res.finalSnap) {
       await applySyncedSnapshot(res.finalSnap);
     }
@@ -190,7 +190,7 @@ async function performCloudSync(cfg = getSyncConfig(), mode = 'merge', silent = 
 
 function scheduleAutoSync() {
   const cfg = getSyncConfig();
-  if (!cfg.autoSync || !cfg.token) return;
+  if (!cfg.autoSync || !isSyncConfigured(cfg)) return;
   clearTimeout(autoSyncTimer);
   autoSyncTimer = setTimeout(() => {
     performCloudSync(getSyncConfig(), 'merge', true).catch(() => {});
@@ -1017,7 +1017,7 @@ if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
 // 启动加载 + 可选静默自动云同步
 reloadData(false).then(() => {
   const cfg = getSyncConfig();
-  if (cfg.autoSync && cfg.token && navigator.onLine) {
+  if (cfg.autoSync && isSyncConfigured(cfg) && navigator.onLine) {
     performCloudSync(cfg, 'merge', true).catch(() => {});
   }
 });

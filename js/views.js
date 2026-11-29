@@ -1,4 +1,4 @@
-// 核心页面视图渲染函数（v5.0：4 Tab 含「足迹」日记页、GitHub云同步入口、周期订阅/耗材、回购同款、实物家底估值、精简统计页）
+// 核心页面视图渲染函数（v5.3：4 Tab 含「足迹」日记页、Supabase 云同步入口、周期订阅/耗材、回购同款、实物家底估值、精简统计页）
 import { icon } from './icons.js';
 import {
   computeItemMetrics,
@@ -14,11 +14,11 @@ import {
   formatClock,
   getTodayStr
 } from './calc.js';
-import { getSyncConfig } from './sync.js';
+import { getSyncConfig, isSyncConfigured } from './sync.js';
 import { getAIConfig, AI_PRESETS } from './ai_parser.js';
 import { esc } from './modals.js';
 
-export const APP_VERSION = 'v5.2';
+export const APP_VERSION = 'v5.3';
 
 /**
  * 平板 / 桌面端 iPadOS 风格固定侧边栏（< 768px 自动隐藏）
@@ -59,8 +59,8 @@ export function renderSidebar(state) {
           <button type="button" class="btn-secondary" style="padding:8px 6px;font-size:12px;" data-action="open-batch-combo">
             ${icon('zap', 14)} 套装打卡
           </button>
-          <button type="button" class="btn-secondary" style="padding:8px 6px;font-size:12px;" data-action="${syncCfg.token ? 'quick-cloud-sync' : 'open-cloud-sync'}">
-            ${icon('cloud', 14)} ${syncCfg.token ? '云同步' : '配同步'}
+          <button type="button" class="btn-secondary" style="padding:8px 6px;font-size:12px;" data-action="${isSyncConfigured(syncCfg) ? 'quick-cloud-sync' : 'open-cloud-sync'}">
+            ${icon('cloud', 14)} 云同步
           </button>
         </div>
       </div>
@@ -519,7 +519,7 @@ export function renderItemsPage(state) {
       <div class="top-bar-row">
         <h1 class="page-title">物尽其用</h1>
         <div style="display:flex;align-items:center;gap:8px;">
-          <button type="button" class="icon-btn" data-action="${syncCfg.token ? 'quick-cloud-sync' : 'open-cloud-sync'}" aria-label="云端同步" title="${syncCfg.token ? '一键云端智能同步' : '配置 GitHub 云同步'}" style="${syncBusy ? 'color:var(--blue);' : ''}">
+          <button type="button" class="icon-btn" data-action="${isSyncConfigured(syncCfg) ? 'quick-cloud-sync' : 'open-cloud-sync'}" aria-label="云同步" title="云同步" style="${syncBusy ? 'color:var(--blue);' : ''}">
             ${icon('cloud', 17)}
           </button>
           <button type="button" class="icon-btn" data-action="open-batch-combo" aria-label="套装与批量打卡" title="套装与批量打卡">
@@ -1340,7 +1340,7 @@ export function renderStatsPage(state) {
 }
 
 /**
- * 设置页（GitHub 私有 Gist 云同步 + AI 本地配置 + 备份导出 + v5.0）
+ * 设置页（Supabase 云同步 + AI 本地配置 + 备份导出 + v5.3）
  */
 export function renderSettingsPage(state) {
   const themeLabel = state.theme === 'light' ? '始终浅色' : state.theme === 'dark' ? '始终深色' : '跟随系统';
@@ -1361,8 +1361,8 @@ export function renderSettingsPage(state) {
           <div class="settings-row-left">
             <span class="settings-icon" style="background:var(--blue-soft);color:var(--blue);">${icon('cloud', 18)}</span>
             <div>
-              <div style="font-weight:600;">GitHub 私有 Gist 云端同步</div>
-              <div class="settings-desc">${syncCfg.token ? (syncCfg.lastSyncSummary || '已配置，点击立即同步或调整加密') : '未配置 · 0 元跨设备智能合并，支持本地 AES 加密'}</div>
+              <div style="font-weight:600;">云同步</div>
+              <div class="settings-desc">${isSyncConfigured(syncCfg) ? (syncCfg.lastSyncSummary || '已开启 · 点击同步') : '未配置'}</div>
             </div>
           </div>
           ${icon('chevronRight', 18)}
@@ -1487,7 +1487,7 @@ export function renderSettingsPage(state) {
       </section>
 
       <p style="text-align:center;font-size:12px;color:var(--text-tertiary);margin:6px 0 0;">
-        物尽其用 ${APP_VERSION} · 默认 100% 本地存储，仅在你手动配置后同步至你的私有 Gist。
+        物尽其用 ${APP_VERSION} · 数据默认存本机，开启云同步后加密同步。
       </p>
     </main>
   `;

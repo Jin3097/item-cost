@@ -1,17 +1,26 @@
-// GitHub 私有 Gist 云端同步引擎（WebCrypto AES-GCM 可选加密 + 时间戳/墓碑双向智能合并）
+// Supabase 免费云同步引擎（纯原生 fetch + WebCrypto AES-GCM-256 端到端加密 + 时间戳/墓碑双向智能合并）
 
-const SYNC_CFG_KEY = 'item_cost_gist_sync_v1';
-const GIST_FILENAME = 'item-cost-pwa-sync.json';
-const GIST_DESC = '物尽其用 · 物品成本记 私有云同步快照';
+const SYNC_CFG_KEY = 'item_cost_cloud_sync_v2';
+const TABLE_NAME = 'item_cost_sync';
 const TOMBSTONE_TTL_MS = 90 * 86400000;
+
+export const SUPABASE_SETUP_SQL = `create table if not exists public.item_cost_sync (
+  sync_key text primary key,
+  payload text not null,
+  updated_at bigint not null
+);
+alter table public.item_cost_sync enable row level security;
+drop policy if exists "item_cost_sync_all" on public.item_cost_sync;
+create policy "item_cost_sync_all" on public.item_cost_sync
+  for all using (true) with check (true);`;
 
 export function getSyncConfig() {
   try {
     const raw = localStorage.getItem(SYNC_CFG_KEY);
     if (!raw) {
       return {
-        token: '',
-        gistId: '',
+        url: '',
+        anonKey: '',
         passphrase: '',
         includePhotos: true,
         autoSync: false,
@@ -21,8 +30,8 @@ export function getSyncConfig() {
     }
     const p = JSON.parse(raw);
     return {
-      token: String(p.token || ''),
-      gistId: String(p.gistId || ''),
+      url: String(p.url || ''),
+      anonKey: String(p.anonKey || ''),
       passphrase: String(p.passphrase || ''),
       includePhotos: p.includePhotos !== false,
       autoSync: Boolean(p.autoSync),
@@ -30,8 +39,12 @@ export function getSyncConfig() {
       lastSyncSummary: String(p.lastSyncSummary || '')
     };
   } catch {
-    return { token: '', gistId: '', passphrase: '', includePhotos: true, autoSync: false, lastSyncAt: 0, lastSyncSummary: '' };
+    return { url: '', anonKey: '', passphrase: '', includePhotos: true, autoSync: false, lastSyncAt: 0, lastSyncSummary: '' };
   }
+}
+
+export function isSyncConfigured(cfg = getSyncConfig()) {
+  return Boolean(cfg.url && cfg.anonKey && cfg.passphrase);
 }
 
 export function saveSyncConfig(patch) {
@@ -53,9 +66,13 @@ function base64ToBytes(b64) {
   return out;
 }
 
+async function deriveSyncKeyId(passphrase) {
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`item-cost-sync::${passphrase}`));
+  return Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, '0')).join('').slice(0, 40);
+}
+
 async function deriveAesKey(passphrase, saltBytes) {
-  const enc = new TextEncoder();
-  const baseKey = await crypto.subtle.importKey('raw', enc.encode(passphrase), 'PBKDF2', false, ['deriveKey']);
+  const baseKey = await crypto.subtle.importKey('raw', new TextEncoder().encode(passphrase), 'PBKDF2', false, ['deriveKey']);
   return crypto.subtle.deriveKey(
     { name: 'PBKDF2', salt: saltBytes, iterations: 100000, hash: 'SHA-256' },
     baseKey,
@@ -88,12 +105,10 @@ export async function decryptPayload(rawText, passphrase) {
   try {
     parsed = JSON.parse(rawText);
   } catch {
-    throw new Error('云端快照内容损坏，无法解析 JSON');
+    throw new Error('云端数据格式异常');
   }
   if (!parsed || !parsed.encrypted) return parsed;
-  if (!passphrase) {
-    throw new Error('云端数据已加密，请先填写同步加密口令');
-  }
+  if (!passphrase) throw new Error('请输入同步密码');
   try {
     const salt = base64ToBytes(parsed.salt);
     const iv = base64ToBytes(parsed.iv);
@@ -102,18 +117,17 @@ export async function decryptPayload(rawText, passphrase) {
     const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, data);
     return JSON.parse(new TextDecoder().decode(plain));
   } catch {
-    throw new Error('解密失败，请检查同步加密口令是否正确');
+    throw new Error('解密失败，请检查同步密码是否正确');
   }
 }
 
 /**
- * 双向智能合并两份快照（按记录 id + updatedAt + 软删除墓碑，避免多端互相覆盖）
+ * 双向智能合并两份快照（按记录 id + updatedAt + 软删除墓碑）
  */
 export function mergeSnapshots(localSnap, remoteSnap, options = {}) {
   const includePhotos = options.includePhotos !== false;
   const now = Date.now();
 
-  // 1. 合并软删除墓碑（保留 90 天内）
   const deletedMap = {};
   const addTombs = (src) => {
     if (!src || typeof src !== 'object') return;
@@ -140,7 +154,6 @@ export function mergeSnapshots(localSnap, remoteSnap, options = {}) {
       if (!cur) {
         map.set(r.id, r);
       } else if (getTs(r) > getTs(cur)) {
-        // 如果未开启照片同步，保留本机已有的照片不被远端空值覆盖
         const merged = preserveLocalPhoto && !includePhotos && cur.photo && !r.photo
           ? { ...r, photo: cur.photo }
           : r;
@@ -168,7 +181,6 @@ export function mergeSnapshots(localSnap, remoteSnap, options = {}) {
   const wishlist = mergeById(localSnap?.wishlist, remoteSnap?.wishlist, false)
     .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
 
-  // 合并有序列表（categories / customEmojis）：以更新时间新的一方顺序为主，补入另一方独有项
   const mergeList = (lList = [], rList = [], remoteNewer = false) => {
     const primary = remoteNewer ? rList : lList;
     const secondary = remoteNewer ? lList : rList;
@@ -209,78 +221,63 @@ function stripPhotosIfNeeded(snap, includePhotos) {
   };
 }
 
-async function ghFetch(url, token, options = {}) {
-  const res = await fetch(url, {
+async function sbFetch(baseUrl, anonKey, path, options = {}) {
+  const cleanBase = String(baseUrl || '').trim().replace(/\/+$/, '');
+  const res = await fetch(`${cleanBase}/rest/v1/${path}`, {
     ...options,
     headers: {
-      Accept: 'application/vnd.github+json',
-      Authorization: `Bearer ${token.trim()}`,
-      ...(options.body ? { 'Content-Type': 'application/json' } : {}),
+      apikey: anonKey.trim(),
+      Authorization: `Bearer ${anonKey.trim()}`,
+      'Content-Type': 'application/json',
       ...(options.headers || {})
     }
   });
   if (!res.ok) {
-    let msg = `GitHub API 错误 (${res.status})`;
-    if (res.status === 401) msg = 'Token 无效或已过期，请检查 GitHub Token';
-    else if (res.status === 403) msg = 'Token 缺少 gist 权限或触发频率限制';
-    else if (res.status === 404) msg = '找不到指定的 Gist（请清空 Gist ID 让系统自动重找）';
-    throw new Error(msg);
+    const errText = await res.text().catch(() => '');
+    if (res.status === 401 || res.status === 403) {
+      throw new Error('密钥无效或无权限，请检查 Anon Key 与建表策略');
+    }
+    if (res.status === 404 || errText.includes('does not exist') || errText.includes('Could not find the table')) {
+      throw new Error('尚未创建同步数据表，请先在 Supabase SQL Editor 运行初始化 SQL');
+    }
+    throw new Error(`云同步请求失败 (${res.status})`);
   }
-  return res.json();
-}
-
-async function findExistingSyncGist(token) {
-  const gists = await ghFetch('https://api.github.com/gists?per_page=50', token);
-  if (!Array.isArray(gists)) return null;
-  return gists.find((g) => g.files && g.files[GIST_FILENAME]) || null;
-}
-
-async function fetchGistContent(gistObj, token) {
-  const fileMeta = gistObj?.files?.[GIST_FILENAME];
-  if (!fileMeta) return null;
-  if (!fileMeta.truncated && typeof fileMeta.content === 'string') {
-    return fileMeta.content;
-  }
-  if (fileMeta.raw_url) {
-    const res = await fetch(fileMeta.raw_url, {
-      headers: { Authorization: `Bearer ${token.trim()}` }
-    });
-    if (res.ok) return res.text();
-  }
-  return null;
+  const ct = res.headers.get('content-type') || '';
+  return ct.includes('application/json') ? res.json() : null;
 }
 
 /**
- * 执行 GitHub 私有 Gist 云端同步
- * @param {object} localSnap 本地完整快照
- * @param {object} cfg 同步配置
+ * 执行 Supabase 云同步
+ * @param {object} localSnap
+ * @param {object} cfg
  * @param {'merge'|'push'|'pull'} mode
  */
-export async function syncWithGitHubGist(localSnap, cfg, mode = 'merge') {
-  const token = String(cfg?.token || '').trim();
-  if (!token) throw new Error('请先填写 GitHub Personal Access Token（需勾选 gist 权限）');
+export async function syncWithCloud(localSnap, cfg, mode = 'merge') {
+  const url = String(cfg?.url || '').trim();
+  const anonKey = String(cfg?.anonKey || '').trim();
+  const passphrase = String(cfg?.passphrase || '').trim();
 
-  let gistId = String(cfg.gistId || '').trim();
-  let remoteGist = null;
+  if (!url || !anonKey) throw new Error('请填写 Supabase URL 和 Anon Key');
+  if (!passphrase) throw new Error('请设置一个同步密码（用于区分和加密你的数据）');
 
-  if (gistId) {
-    remoteGist = await ghFetch(`https://api.github.com/gists/${gistId}`, token);
-  } else {
-    remoteGist = await findExistingSyncGist(token);
-    if (remoteGist) gistId = remoteGist.id;
-  }
+  const syncKey = await deriveSyncKeyId(passphrase);
+
+  // 1. 拉取云端已有快照
+  const rows = await sbFetch(
+    url,
+    anonKey,
+    `${TABLE_NAME}?sync_key=eq.${encodeURIComponent(syncKey)}&select=payload,updated_at&limit=1`,
+    { method: 'GET' }
+  );
 
   let remoteSnap = null;
-  if (remoteGist) {
-    const rawContent = await fetchGistContent(remoteGist, token);
-    if (rawContent && rawContent.trim()) {
-      remoteSnap = await decryptPayload(rawContent, cfg.passphrase || '');
-    }
+  if (Array.isArray(rows) && rows.length > 0 && rows[0].payload) {
+    remoteSnap = await decryptPayload(rows[0].payload, passphrase);
   }
 
   let finalSnap;
   if (mode === 'pull') {
-    if (!remoteSnap) throw new Error('云端尚无同步记录，无法下载');
+    if (!remoteSnap) throw new Error('云端暂无该密码对应的数据');
     finalSnap = remoteSnap;
   } else if (mode === 'push') {
     finalSnap = { ...localSnap, app: 'item-cost-pwa', version: 5, syncedAt: Date.now() };
@@ -290,41 +287,28 @@ export async function syncWithGitHubGist(localSnap, cfg, mode = 'merge') {
       : { ...localSnap, app: 'item-cost-pwa', version: 5, syncedAt: Date.now() };
   }
 
+  // 2. 加密并写入云端（upsert）
   if (mode !== 'pull') {
     const uploadObj = stripPhotosIfNeeded(finalSnap, cfg.includePhotos);
-    const plainJson = JSON.stringify(uploadObj);
-    const content = cfg.passphrase
-      ? await encryptPayload(plainJson, cfg.passphrase)
-      : plainJson;
-
-    if (gistId) {
-      await ghFetch(`https://api.github.com/gists/${gistId}`, token, {
-        method: 'PATCH',
-        body: JSON.stringify({
-          description: GIST_DESC,
-          files: { [GIST_FILENAME]: { content } }
-        })
-      });
-    } else {
-      const created = await ghFetch('https://api.github.com/gists', token, {
-        method: 'POST',
-        body: JSON.stringify({
-          description: GIST_DESC,
-          public: false,
-          files: { [GIST_FILENAME]: { content } }
-        })
-      });
-      gistId = created.id;
-    }
+    const encrypted = await encryptPayload(JSON.stringify(uploadObj), passphrase);
+    await sbFetch(url, anonKey, `${TABLE_NAME}?on_conflict=sync_key`, {
+      method: 'POST',
+      headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
+      body: JSON.stringify({
+        sync_key: syncKey,
+        payload: encrypted,
+        updated_at: Date.now()
+      })
+    });
   }
 
   const now = Date.now();
   const summary = mode === 'pull'
-    ? `已下载云端 ${finalSnap.items?.length || 0} 件物品`
+    ? `已下载 ${finalSnap.items?.length || 0} 件物品`
     : mode === 'push'
-      ? `已覆盖上传 ${finalSnap.items?.length || 0} 件物品`
-      : `智能同步完成 · 共 ${finalSnap.items?.length || 0} 件物品 / ${finalSnap.logs?.length || 0} 条记录`;
+      ? `已上传 ${finalSnap.items?.length || 0} 件物品`
+      : `同步成功 · 共 ${finalSnap.items?.length || 0} 件物品`;
 
-  saveSyncConfig({ gistId, lastSyncAt: now, lastSyncSummary: summary });
-  return { gistId, finalSnap, summary, hadRemote: Boolean(remoteSnap) };
+  saveSyncConfig({ lastSyncAt: now, lastSyncSummary: summary });
+  return { finalSnap, summary, hadRemote: Boolean(remoteSnap) };
 }
