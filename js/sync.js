@@ -223,14 +223,19 @@ function stripPhotosIfNeeded(snap, includePhotos) {
 
 async function sbFetch(baseUrl, anonKey, path, options = {}) {
   const cleanBase = String(baseUrl || '').trim().replace(/\/+$/, '');
+  const key = String(anonKey || '').trim();
+  const headers = {
+    apikey: key,
+    'Content-Type': 'application/json',
+    ...(options.headers || {})
+  };
+  // 兼容旧版 JWT anon key 与新版 sb_publishable_* key（非 JWT 不应放入 Bearer 头）
+  if (key.split('.').length === 3) {
+    headers.Authorization = `Bearer ${key}`;
+  }
   const res = await fetch(`${cleanBase}/rest/v1/${path}`, {
     ...options,
-    headers: {
-      apikey: anonKey.trim(),
-      Authorization: `Bearer ${anonKey.trim()}`,
-      'Content-Type': 'application/json',
-      ...(options.headers || {})
-    }
+    headers
   });
   if (!res.ok) {
     const errText = await res.text().catch(() => '');
