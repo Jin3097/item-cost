@@ -12,7 +12,9 @@ export const SUPABASE_SETUP_SQL = `create table if not exists public.item_cost_s
 alter table public.item_cost_sync enable row level security;
 drop policy if exists "item_cost_sync_all" on public.item_cost_sync;
 create policy "item_cost_sync_all" on public.item_cost_sync
-  for all using (true) with check (true);`;
+  for all to anon, authenticated using (true) with check (true);
+grant usage on schema public to anon, authenticated;
+grant all on table public.item_cost_sync to anon, authenticated;`;
 
 export function getSyncConfig() {
   try {
@@ -242,6 +244,9 @@ function normalizeSupabaseUrl(rawUrl) {
 async function sbFetch(baseUrl, anonKey, path, options = {}) {
   const cleanBase = normalizeSupabaseUrl(baseUrl);
   const key = String(anonKey || '').trim();
+  if (key.startsWith('sb_secret_')) {
+    throw new Error('不能使用 Secret Key（浏览器端被 Supabase 禁止），请改填 Publishable key (sb_publishable_...) 或 Legacy anon key (eyJ...)');
+  }
   const headers = {
     apikey: key,
     'Content-Type': 'application/json',
@@ -257,8 +262,15 @@ async function sbFetch(baseUrl, anonKey, path, options = {}) {
   });
   if (!res.ok) {
     const errText = await res.text().catch(() => '');
+    let detail = '';
+    try {
+      const parsed = JSON.parse(errText);
+      detail = parsed?.message || parsed?.hint || parsed?.error || '';
+    } catch {
+      detail = errText.slice(0, 100);
+    }
     if (res.status === 401 || res.status === 403) {
-      throw new Error('密钥无效或无权限，请检查 Anon Key 与建表策略');
+      throw new Error(`密钥无效或无权限 (${res.status})${detail ? `：${detail}` : ''}`);
     }
     if (errText.includes('does not exist') || errText.includes('Could not find the table') || errText.includes('PGRST205') || errText.includes('42P01')) {
       throw new Error('找不到同步表 item_cost_sync，请确认建表 SQL 已在当前项目执行，或等 10 秒重试');
