@@ -221,8 +221,26 @@ function stripPhotosIfNeeded(snap, includePhotos) {
   };
 }
 
+function normalizeSupabaseUrl(rawUrl) {
+  let s = String(rawUrl || '').trim();
+  if (!s) return '';
+  if (!/^https?:\/\//i.test(s)) s = `https://${s}`;
+  // 容错：用户直接粘贴了 Supabase 控制台网址 https://supabase.com/dashboard/project/<ref>/...
+  const dashMatch = s.match(/supabase\.com\/dashboard\/project\/([a-z0-9]+)/i);
+  if (dashMatch) {
+    return `https://${dashMatch[1]}.supabase.co`;
+  }
+  try {
+    const u = new URL(s);
+    // 容错：去掉多余的 /rest/v1 等路径后缀，只保留 origin
+    return u.origin;
+  } catch {
+    return s.replace(/\/+$/, '');
+  }
+}
+
 async function sbFetch(baseUrl, anonKey, path, options = {}) {
-  const cleanBase = String(baseUrl || '').trim().replace(/\/+$/, '');
+  const cleanBase = normalizeSupabaseUrl(baseUrl);
   const key = String(anonKey || '').trim();
   const headers = {
     apikey: key,
@@ -242,10 +260,13 @@ async function sbFetch(baseUrl, anonKey, path, options = {}) {
     if (res.status === 401 || res.status === 403) {
       throw new Error('密钥无效或无权限，请检查 Anon Key 与建表策略');
     }
-    if (res.status === 404 || errText.includes('does not exist') || errText.includes('Could not find the table')) {
-      throw new Error('尚未创建同步数据表，请先在 Supabase SQL Editor 运行初始化 SQL');
+    if (errText.includes('does not exist') || errText.includes('Could not find the table') || errText.includes('PGRST205') || errText.includes('42P01')) {
+      throw new Error('找不到同步表 item_cost_sync，请确认建表 SQL 已在当前项目执行，或等 10 秒重试');
     }
-    throw new Error(`云同步请求失败 (${res.status})`);
+    if (res.status === 404) {
+      throw new Error('接口地址 404，请确认 Supabase Project URL 形如 https://你的项目ID.supabase.co（不要带多余后缀）');
+    }
+    throw new Error(`云同步请求失败 (${res.status})：${errText.slice(0, 80)}`);
   }
   const ct = res.headers.get('content-type') || '';
   return ct.includes('application/json') ? res.json() : null;
